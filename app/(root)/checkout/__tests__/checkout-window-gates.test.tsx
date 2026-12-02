@@ -276,3 +276,139 @@ describe("#248 page-level submit-gate mapping", () => {
     expect(screen.getByText(DELIVERY_WINDOW_GEO_COPY_EXPECT)).toBeInTheDocument();
   });
 });
+
+// #248 pass-4 F2: page-level threading (checkout-page-content :117-119,
+// :498-499). Each wiring line is killed by exactly one test below — pass 4
+// proved deleting any of them left 13/13 green because no existing fixture
+// made a window effect observable at the page.
+describe("#248 page-level window wiring (checkout-page-content threading)", () => {
+  function geoRates3() {
+    return ok({
+      success: true,
+      pricing: [
+        {
+          courier_name: "Grab", courier_code: "grab",
+          courier_service_name: "Same Day", courier_service_code: "same_day",
+          service_type: "same_day", price: 18000, duration: "1 days", currency: "IDR",
+        },
+        {
+          courier_name: "Grab", courier_code: "grab",
+          courier_service_name: "Instan", courier_service_code: "instant",
+          service_type: "instant", price: 25000, duration: "1 - 2 hours", currency: "IDR",
+        },
+        {
+          courier_name: "JNE", courier_code: "jne",
+          courier_service_name: "REG", courier_service_code: "reg",
+          service_type: "regular", price: 12000, duration: "2 - 3 days", currency: "IDR",
+        },
+      ],
+    });
+  }
+
+  it("windowState wiring (:117): past-cutoff same_day cart shows ONLY instant rows", async () => {
+    // kills dropping `windowState: deliveryWindow.windowState` — without it the
+    // hook filter no-ops and the raw 3-row list renders (grab Same Day + JNE).
+    mockFetch.mockImplementation(async (url: string) => {
+      if (String(url).includes("/api/checkout/delivery-window")) return windowPayload({ pastCutoff: true });
+      if (String(url).includes("/api/shipping/rates")) return geoRates3();
+      throw new Error(`unexpected fetch ${url}`);
+    });
+    render(<CheckoutPageContent />);
+    fireEvent.click(await screen.findByRole("button", { name: /pilih lokasi di peta/i }));
+    fireEvent.click(await screen.findByTestId("map-pin"));
+    await settle();
+    expect(await screen.findByLabelText(/Grab Instan/i)).toBeInTheDocument();
+    expect(screen.queryByLabelText(/Grab Same Day/i)).toBeNull();
+    expect(screen.queryByLabelText(/JNE REG/i)).toBeNull();
+  });
+
+  it("windowBanner wiring (:498): restricted-cart banner renders with server cutoff fields", async () => {
+    // kills dropping `windowBanner={windowBanner}` (and the builder's use of
+    // info.window/cutoffHour/cutoffMinute).
+    routeFetch({ status: 200, body: {} });
+    render(<CheckoutPageContent />);
+    // the selector (which renders the banner) mounts once rates/quote flow opens
+    fireEvent.click(await screen.findByRole("button", { name: /pilih lokasi di peta/i }));
+    fireEvent.click(await screen.findByTestId("map-pin"));
+    await settle();
+    expect(
+      await screen.findByText(
+        /Item di keranjang ini harus tiba hari ini — pesan sebelum 16:00 WIB, setelah itu hanya kurir Instan\./i
+      )
+    ).toBeInTheDocument();
+  });
+
+  it("cutoff wiring (:499): standard cart past cutoff labels grab same-day rows 'Besok pagi'", async () => {
+    // kills dropping the `cutoff={{...}}` prop. Standard window keeps all rows
+    // unfiltered (#212 world) — the disclosure is the ONLY window effect here,
+    // so no other line's removal can mask it.
+    mockFetch.mockImplementation(async (url: string) => {
+      if (String(url).includes("/api/checkout/delivery-window"))
+        return windowPayload({ window: "standard", pastCutoff: true });
+      if (String(url).includes("/api/shipping/rates")) return geoRates3();
+      throw new Error(`unexpected fetch ${url}`);
+    });
+    render(<CheckoutPageContent />);
+    fireEvent.click(await screen.findByRole("button", { name: /pilih lokasi di peta/i }));
+    fireEvent.click(await screen.findByTestId("map-pin"));
+    await settle();
+    const same = await screen.findByLabelText(/Grab Same Day/i);
+    expect(same.closest("label")!.textContent).toContain("Tiba Besok pagi (08:00)");
+    // jne regular row (courier gate) keeps its plain ETA
+    const jne = screen.getByLabelText(/JNE REG/i);
+    expect(jne.closest("label")!.textContent).not.toMatch(/pagi/);
+  });
+
+  it("onRequireMap wiring (:118): postal-only destination on restricted cart opens map, NEVER quotes POSTAL", async () => {
+    // kills dropping `onRequireMap: () => setShowMap(true)` (and the skip
+    // itself): without it the restricted cart fires a postal quote through
+    // CHECKOUT_COURIERS_POSTAL, which can never include the geo couriers.
+    mockFetch.mockImplementation(async (url: string) => {
+      if (String(url).includes("/api/checkout/delivery-window")) return windowPayload();
+      if (String(url).includes("/api/shipping/rates")) return ratesPayload();
+      throw new Error(`unexpected fetch ${url}`);
+    });
+    render(<CheckoutPageContent />);
+    const postal = await screen.findByPlaceholderText("12190");
+    await act(async () => {
+      fireEvent.change(postal, { target: { value: "40115" } });
+      await new Promise((r) => setTimeout(r, 1100));
+    });
+    expect(await screen.findByTestId("map-picker")).toBeInTheDocument();
+    expect(screen.getAllByText(/tandai lokasi di peta/i).length).toBeGreaterThanOrEqual(1);
+    const postalQuotes = mockFetch.mock.calls.filter(([u]) => String(u).includes("/api/shipping/rates"));
+    expect(postalQuotes).toHaveLength(0);
+  });
+
+  it("onWindowRetry wiring (:119): drift refresh with null windowState refetches the window endpoint exactly once", async () => {
+    // kills dropping `onWindowRetry: deliveryWindow.retryOnce`. Endpoint down
+    // at quote time -> windowState null -> COURIER_NOT_ALLOWED -> the hook's
+    // refreshAfterDrift must retry the window fetch (req 1 retry-once-on-null
+    // wired at page level).
+    let windowCalls = 0;
+    mockFetch.mockImplementation(async (url: string) => {
+      if (String(url).includes("/api/checkout/delivery-window")) {
+        windowCalls += 1;
+        if (windowCalls === 1) throw new Error("endpoint down");
+        return windowPayload();
+      }
+      if (String(url).includes("/api/shipping/rates")) return ratesPayload();
+      if (String(url).includes("/api/checkout"))
+        return { ok: false, status: 400, json: async () => ({ error: "x", code: "COURIER_NOT_ALLOWED" }) };
+      throw new Error(`unexpected fetch ${url}`);
+    });
+    render(<CheckoutPageContent />);
+    await settle();
+    expect(windowCalls).toBe(1); // the failed initial fetch
+    fireEvent.click(screen.getByRole("button", { name: /pilih lokasi di peta/i }));
+    fireEvent.click(screen.getByTestId("map-pin"));
+    await settle();
+    const pay = screen.getByRole("button", { name: /bayar sekarang/i });
+    await waitFor(() => expect(pay).toBeEnabled());
+    await fillBasics();
+    fireEvent.click(pay);
+    // drift refresh -> retryOnce -> exactly one more window fetch
+    await waitFor(() => expect(windowCalls).toBe(2));
+    expect(windowCalls).toBe(2);
+  });
+});
