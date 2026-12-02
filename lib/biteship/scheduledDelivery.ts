@@ -17,6 +17,8 @@
  */
 
 // ---- Cutoff config via env vars (overridable per season, vendor negotiation) ----
+import type { DeliveryWindow } from "@/lib/shipping/deliveryWindow";
+
 const SAMEDAY_CUTOFF_HOUR = Number(process.env.SAMEDAY_CUTOFF_HOUR ?? 16);
 const SAMEDAY_CUTOFF_MINUTE = Number(process.env.SAMEDAY_CUTOFF_MINUTE ?? 0);
 
@@ -55,9 +57,21 @@ export function wibNow(): Date {
 
 /**
  * Determine whether an order should be delivered now or scheduled, based on
- * the selected courier/service type and current WIB time.
+ * the selected courier/service type, current WIB time, and the cart's
+ * delivery window (issue #248).
+ *
+ * `window` (default 'standard' — existing callers unchanged): a RESTRICTED
+ * window (same_day/instant) forbids the silent next-morning reschedule —
+ * a perishable flagged same-day order placed past cutoff must NOT auto-move
+ * to tomorrow. It stays `delivery_type: 'now'`; if the courier is closed the
+ * Biteship rejection routes into the #200 retry/fallback ops path instead of
+ * quietly spoiling the goods.
  */
-export function determineDeliveryType(courierCode: string, serviceCode: string): ScheduledDeliveryInfo {
+export function determineDeliveryType(
+  courierCode: string,
+  serviceCode: string,
+  window: DeliveryWindow = "standard"
+): ScheduledDeliveryInfo {
   const nowWib = wibNow();
   const hour = nowWib.getHours();
   const minute = nowWib.getMinutes();
@@ -67,15 +81,27 @@ export function determineDeliveryType(courierCode: string, serviceCode: string):
   // subject to cutoff-based scheduling. Instant/Lalamove/regular couriers
   // always get `delivery_type: 'now'` regardless of wall-clock time.
   const isSameDay = isSameDayCourier(courierCode, serviceCode);
-  
+
   if (!isSameDay) {
     return { deliveryType: 'now' };
   }
-  
+
   // Check if we're past the same-day cutoff (16:00 WIB default)
   const isPastCutoff = isTimePastCutoff(hour, minute);
 
   if (!isPastCutoff) {
+    return { deliveryType: 'now' };
+  }
+
+  // #248: restricted window past cutoff → NEVER schedule to next morning.
+  // Ship now and let courier rejection route to the ops fallback path.
+  if (window !== "standard") {
+    console.info(
+      '[scheduledDelivery] Restricted window "%s" past cutoff — keeping delivery_type=now for %s/%s (no next-morning reschedule)',
+      window,
+      courierCode,
+      serviceCode
+    );
     return { deliveryType: 'now' };
   }
 
@@ -98,9 +124,10 @@ export function determineDeliveryType(courierCode: string, serviceCode: string):
 export function getSchedulingFields(
   courierCode: string,
   serviceCode: string,
-  orderId?: string
+  orderId?: string,
+  window: DeliveryWindow = "standard"
 ): Record<string, unknown> {
-  const info = determineDeliveryType(courierCode, serviceCode);
+  const info = determineDeliveryType(courierCode, serviceCode, window);
 
   if (info.deliveryType === 'now') {
     return { delivery_type: 'now' };
@@ -136,8 +163,17 @@ export function getSchedulingFields(
  * Identifies same-day (NOT instant) couriers subject to cutoff-based scheduling.
  * Instant services (GrabExpress/GoSend) and Lalamove run 24/7 in Jakarta — always
  * return `{ delivery_type: 'now' }`. Only same_day services get past-cutoff scheduling.
+ *
+ * Exported for issue #248: the DRAFT path (this module + createDraft) has only
+ * courier/service CODES persisted on `ecom_orders` (no service_type), and the
+ * select-time gate in /api/checkout (#248 req 4) is what keeps code↔class
+ * mismatches from ever being ordered — so the code-based predicate is exact
+ * there. Live RATE classification (client filter, server re-quote gate,
+ * disclosure) must instead use `classifyServiceClass(service_type)` from
+ * lib/shipping/deliveryWindow — both fields exist on rates and code-vs-type
+ * drift would otherwise mislabel or mis-gate them.
  */
-function isSameDayCourier(courierCode: string, serviceCode: string): boolean {
+export function isSameDayCourier(courierCode: string, serviceCode: string): boolean {
   const restrictedCouriers = ['grab', 'gojek']; // only these have same_day operating hours
   const samedayServices = ['same_day', 'sameday']; // NOT instant
   
@@ -150,8 +186,10 @@ function isSameDayCourier(courierCode: string, serviceCode: string): boolean {
 /**
  * Check if current WIB time is past the same-day cutoff.
  * Instant services (GrabExpress/GoSend) and Lalamove are NOT subject to this cutoff.
+ * Exported for #248: the checkout API and the delivery-window endpoint share the
+ * exact boundary (16:00:00 WIB default = PAST cutoff, inclusive).
  */
-function isTimePastCutoff(currentHour: number, currentMinute: number): boolean {
+export function isTimePastCutoff(currentHour: number, currentMinute: number): boolean {
   return currentHour > SAMEDAY_CUTOFF_HOUR || (currentHour === SAMEDAY_CUTOFF_HOUR && currentMinute >= SAMEDAY_CUTOFF_MINUTE);
 }
 
@@ -160,8 +198,10 @@ function isTimePastCutoff(currentHour: number, currentMinute: number): boolean {
  * Uses the already-computed WIB Date from determineDeliveryType() to avoid
  * race conditions near midnight WIB where a second wibNow() call could yield
  * a different day-of-week → wrong weekend skip logic.
+ * Exported for #248: the delivery-window endpoint reuses this exact day-math
+ * (incl. the Sat +2 weekend skip) to compute morningPickupDate.
  */
-function calculateNextMorningPickup(nowWib: Date, todayDayOfWeek: number): { dateStr: string; timeStr: string } {
+export function calculateNextMorningPickup(nowWib: Date, todayDayOfWeek: number): { dateStr: string; timeStr: string } {
   // Always schedule for tomorrow as the baseline. Then adjust if tomorrow falls
   // on a weekend (Sat→Mon, Sun→Mon).
   let daysToAdd = 1; // Tomorrow

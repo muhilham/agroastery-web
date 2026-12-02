@@ -222,6 +222,12 @@ export default async function Page({ params, searchParams }: PageProps) {
         initialSelection={resolveInitialSelection(product, variant)}
         aggregateSoldCount={aggregateSoldCount}
         faqs={faqs}
+        // #248 req 8: cutoff wall-clock read from server env (same defaults
+        // as scheduledDelivery.ts), passed down — no NEXT_PUBLIC mirror.
+        samedayCutoff={{
+          hour: Number(process.env.SAMEDAY_CUTOFF_HOUR ?? 16),
+          minute: Number(process.env.SAMEDAY_CUTOFF_MINUTE ?? 0),
+        }}
       />
     </>
   );

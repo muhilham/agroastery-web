@@ -6,6 +6,14 @@ import { sendPaymentLinkEmail } from "@/lib/resend/sendPaymentLinkEmail";
 import { getActiveGlobalDiscounts, getActiveProductDiscounts } from "@/lib/supabase/queries/discounts";
 import { calculateDiscountedPrice } from "@/lib/utils/discount";
 import { isShippingCostInvalid } from "@/lib/checkout/validateShippingCost";
+import {
+  mostRestrictiveWindow,
+  allowedClassesForCart,
+  classifyServiceClass,
+  DELIVERY_WINDOW_GEO_COPY,
+  type DeliveryWindow,
+} from "@/lib/shipping/deliveryWindow";
+import { wibNow, isTimePastCutoff } from "@/lib/biteship/scheduledDelivery";
 import { buildQuoteItems, CHECKOUT_COURIERS_POSTAL, CHECKOUT_COURIERS_GEO, checkoutOriginGeo, checkoutOriginPostal } from "@/lib/checkout/shippingQuote";
 import { fetchBiteshipRates, findRateMatch } from "@/lib/biteship/rates";
 import { validateStockAvailability, decrementStock } from "@/lib/checkout/stockValidation";
@@ -70,10 +78,10 @@ export async function POST(request: NextRequest) {
 
     // Fetch product names and discount eligibility from DB to avoid trusting client-sent names
     const productIds = [...new Set(dbVariants.map((v) => v.product_id).filter((id): id is string => id !== null))];
-    const [{ data: dbProducts }, { data: dbOptionValues }, globalDiscounts, allProductDiscounts] = await Promise.all([
+    const [{ data: dbProducts, error: productsError }, { data: dbOptionValues }, globalDiscounts, allProductDiscounts] = await Promise.all([
       admin
         .from("products")
-        .select("id, name, is_global, is_global_discountable")
+        .select("id, name, is_global, is_global_discountable, delivery_window")
         .in("id", productIds),
       admin
         .from("product_variant_option_values")
@@ -82,8 +90,28 @@ export async function POST(request: NextRequest) {
       getActiveGlobalDiscounts(),
       getActiveProductDiscounts(),
     ]);
+    // #248 req 4: a products-select failure must NEVER silently disable window
+    // enforcement for a courier-booking order (pre-migration 42703 -> `?? []`
+    // -> "Unknown Product" -> standard -> checkout 200s with restrictions
+    // off). 500 like the variants guard above, scoped to Biteship carts only:
+    // pickup carts never touch couriers, so they keep today's ?? [] fallback.
+    const isBiteshipCart =
+      data.fulfillmentMethod === "delivery" &&
+      Boolean(data.shippingCourier) && data.shippingCourier !== "pickup" && Boolean(data.shippingService);
+    if ((productsError || !dbProducts) && isBiteshipCart) {
+      return NextResponse.json({ error: "Failed to validate products", code: "DB_ERROR" }, { status: 500 });
+    }
     const productMap = new Map((dbProducts ?? []).map((p) => [p.id, p.name as string]));
     const productDiscountableMap = new Map((dbProducts ?? []).map((p) => [p.id, p.is_global_discountable ?? p.is_global ?? false]));
+    // #248: cart window from the SERVER's own variantIds->products read (most
+    // restrictive wins) — the client's value is never trusted, and a cart
+    // mutated between the client window-fetch and submit is covered here.
+    const cartWindow = mostRestrictiveWindow(
+      productIds.map((pid) => {
+        const row = (dbProducts ?? []).find((p) => p.id === pid);
+        return (row?.delivery_window as DeliveryWindow | undefined) ?? null;
+      })
+    );
 
     // Build variant description from DB option values
     const variantDescriptionMap = new Map<string, string>();
@@ -199,6 +227,17 @@ export async function POST(request: NextRequest) {
         );
       }
 
+      // #248: restricted carts need a geo destination — CHECKOUT_COURIERS_POSTAL
+      // never includes the geo couriers, so a postal-only lane can only ever
+      // mislead. Checked BEFORE the re-quote (no wasted Biteship call); the
+      // client maps GEO_REQUIRED -> map prompt.
+      if (cartWindow !== "standard" && !hasGeo) {
+        return NextResponse.json(
+          { error: DELIVERY_WINDOW_GEO_COPY, code: "GEO_REQUIRED" },
+          { status: 400 }
+        );
+      }
+
       // Rebuild the quote payload from SERVER-VERIFIED data (DB weights),
       // identical builder + courier set to the client quote path.
       const quoteItems = buildQuoteItems(
@@ -253,6 +292,35 @@ export async function POST(request: NextRequest) {
           },
           { status: 409 }
         );
+      }
+      // ---- #248 req 4: delivery-window enforcement (server-authoritative) ----
+      if (cartWindow !== "standard") {
+        const wib = wibNow();
+        const serverPastCutoff = isTimePastCutoff(wib.getHours(), wib.getMinutes());
+        // Restricted window + same-day class past cutoff -> terminal (the
+        // client normally drops these rows; this is the bypass gate). "Same-day
+        // class" = classifyServiceClass(service_type) === "same_day" (spec's
+        // definition for reqs 2/4) — courier-agnostic, NOT req 6's label
+        // conjunction (isSameDayWindowRate), so a lalamove/sameday-typed row
+        // past cutoff gets the actionable CUTOFF_PASSED banner instead of a
+        // generic stale-selection 400. Checked BEFORE the allowed-set test.
+        if (serverPastCutoff && classifyServiceClass(match.service_type) === "same_day") {
+          return NextResponse.json(
+            { error: "Batas order same-day sudah lewat untuk produk ini", code: "CUTOFF_PASSED" },
+            { status: 400 }
+          );
+        }
+        // Selected pair must be in the allowed class set. Predicate on
+        // match.service_type via classifyServiceClass (NOT code matching -
+        // that is draft-path-only per req 5); absent/unknown -> regular ->
+        // disallowed (fail-closed).
+        const allowed = allowedClassesForCart(cartWindow, serverPastCutoff);
+        if (!allowed.includes(classifyServiceClass(match.service_type))) {
+          return NextResponse.json(
+            { error: "Pilihan pengiriman tidak sesuai jendela produk", code: "COURIER_NOT_ALLOWED" },
+            { status: 400 }
+          );
+        }
       }
       shippingCost = match.price;
 

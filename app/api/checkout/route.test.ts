@@ -48,6 +48,14 @@ vi.mock("@/lib/biteship/rates", async () => {
   };
 });
 
+const mockIsPastCutoff = vi.fn(() => false);
+vi.mock("@/lib/biteship/scheduledDelivery", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/biteship/scheduledDelivery")>(
+    "@/lib/biteship/scheduledDelivery"
+  );
+  return { ...actual, isTimePastCutoff: (..._a: unknown[]) => mockIsPastCutoff() };
+});
+
 const mockValidateStockAvailability = vi.fn();
 const mockDecrementStock = vi.fn();
 
@@ -489,6 +497,169 @@ describe("POST /api/checkout", () => {
     const json = await res.json();
     expect(json.orderNumber).toMatch(/^AGR-\d{8}-[A-Z0-9]{6}$/);
     expect(json.total).toBe(115000);
+  });
+
+  // ---- #248 req 4: delivery-window gates ----
+
+  function dbWithWindow(window: string | null) {
+    mockHappyDb();
+    // override the products row with delivery_window
+    const base = mockFrom.getMockImplementation()!;
+    mockFrom.mockImplementation((table: string) => {
+      if (table === "products") {
+        return {
+          select: () => ({
+            in: () =>
+              Promise.resolve({
+                data: [
+                  {
+                    id: "p1",
+                    name: "Kopi Gayo",
+                    is_global: true,
+                    is_global_discountable: true,
+                    delivery_window: window,
+                  },
+                ],
+                error: null,
+              }),
+          }),
+        };
+      }
+      return base(table as never);
+    });
+  }
+
+  const geoAddr = {
+    ...baseBody.shippingAddress,
+    latitude: -6.2018,
+    longitude: 106.8088,
+  };
+
+  it("#248: instant cart + regular (jne) pair -> 400 COURIER_NOT_ALLOWED", async () => {
+    dbWithWindow("instant");
+    mockFetchBiteshipRates.mockResolvedValue([
+      { ...rateEntry(15000), service_type: "regular" },
+    ]);
+    const res = await POST(
+      checkoutReq({ ...baseBody, shippingAddress: geoAddr, shippingCourier: "jne", shippingService: "reg" })
+    );
+    expect(res.status).toBe(400);
+    expect((await res.json()).code).toBe("COURIER_NOT_ALLOWED");
+  });
+
+  it("#248: restricted cart + postal-only destination -> 400 GEO_REQUIRED", async () => {
+    dbWithWindow("same_day");
+    const res = await POST(
+      checkoutReq({ ...baseBody, shippingCourier: "jne", shippingService: "reg" })
+    );
+    expect(res.status).toBe(400);
+    expect((await res.json()).code).toBe("GEO_REQUIRED");
+    // destination gate runs before any re-quote
+    expect(mockFetchBiteshipRates).not.toHaveBeenCalled();
+  });
+
+  it("#248: restricted cart + same-day pair past mocked cutoff -> 400 CUTOFF_PASSED", async () => {
+    dbWithWindow("same_day");
+    mockIsPastCutoff.mockReturnValue(true);
+    mockFetchBiteshipRates.mockResolvedValue([
+      { ...rateEntry(15000, "grab", "same_day"), service_type: "same_day" },
+    ]);
+    const res = await POST(
+      checkoutReq({
+        ...baseBody,
+        shippingAddress: geoAddr,
+        shippingCourier: "grab",
+        shippingService: "same_day",
+      })
+    );
+    expect(res.status).toBe(400);
+    expect((await res.json()).code).toBe("CUTOFF_PASSED");
+  });
+  it("#248: non-grab same_day-TYPED rate past cutoff -> CUTOFF_PASSED not COURIER_NOT_ALLOWED (gate is type-based, not label-based)", async () => {
+    dbWithWindow("same_day");
+    mockIsPastCutoff.mockReturnValue(true);
+    mockFetchBiteshipRates.mockResolvedValue([
+      { ...rateEntry(15000, "lalamove", "sameday"), service_type: "same_day" },
+    ]);
+    const res = await POST(
+      checkoutReq({
+        ...baseBody,
+        shippingAddress: geoAddr,
+        shippingCourier: "lalamove",
+        shippingService: "sameday",
+      })
+    );
+    expect(res.status).toBe(400);
+    // req 4 same-day CLASS = classifyServiceClass(service_type), courier-
+    // agnostic — terminal cutoff banner, not the re-select flow
+    expect((await res.json()).code).toBe("CUTOFF_PASSED");
+  });
+
+  it("#248: absent service_type on the matched row -> fail-closed COURIER_NOT_ALLOWED", async () => {
+    dbWithWindow("instant");
+    mockFetchBiteshipRates.mockResolvedValue([
+      { ...rateEntry(15000, "grab", "instant") }, // NO service_type -> fail-closed
+    ]);
+    const res = await POST(
+      checkoutReq({
+        ...baseBody,
+        shippingAddress: geoAddr,
+        shippingCourier: "grab",
+        shippingService: "instant",
+      })
+    );
+    expect(res.status).toBe(400);
+    expect((await res.json()).code).toBe("COURIER_NOT_ALLOWED");
+  });
+
+  it("#248: standard cart + same-day pair past cutoff -> 200 (#212 path unchanged)", async () => {
+    dbWithWindow("standard");
+    mockIsPastCutoff.mockReturnValue(true);
+    mockFetchBiteshipRates.mockResolvedValue([
+      { ...rateEntry(15000, "grab", "same_day"), service_type: "same_day" },
+    ]);
+    const res = await POST(
+      checkoutReq({
+        ...baseBody,
+        shippingAddress: geoAddr,
+        shippingCourier: "grab",
+        shippingService: "same_day",
+      })
+    );
+    expect(res.status).toBe(200);
+  });
+
+  it("#248: products-select error + delivery cart -> 500 DB_ERROR", async () => {
+    // self-contained router (no mockHappyDb): the error branch returns before
+    // variant/cart queries; leftover mocks from a prior test are stale state
+    mockFrom.mockImplementation((table: string) => {
+      if (table === "products") {
+        return {
+          select: () => ({ in: () => Promise.resolve({ data: null, error: { message: "42703" } }) }),
+        };
+      }
+      return { select: () => ({ in: () => Promise.resolve({ data: [], error: null }) }) };
+    });
+    const res = await POST(checkoutReq(deliveryBody));
+    expect(res.status).toBe(500);
+    expect((await res.json()).code).toBe("DB_ERROR");
+  });
+
+  it("#248: same products error + pickup cart -> 200 (guard scoped to Biteship)", async () => {
+    mockHappyDb();
+    const base = mockFrom.getMockImplementation()!;
+    mockFrom.mockImplementation((table: string) => {
+      if (table === "products") {
+        return {
+          select: () => ({ in: () => Promise.resolve({ data: null, error: { message: "42703" } }) }),
+        };
+      }
+      return base(table as never);
+    });
+    const res = await POST(
+      checkoutReq({ ...baseBody, fulfillmentMethod: "pickup", shippingCourier: "pickup", shippingCost: 0 })
+    );
+    expect(res.status).toBe(200);
   });
 
   it("returns 400 with Zod errors for invalid input", async () => {

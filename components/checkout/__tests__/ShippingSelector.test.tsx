@@ -317,4 +317,109 @@ describe("ShippingSelector", () => {
     expect(screen.getByText("Opsi Pengiriman")).toBeInTheDocument();
     expect(screen.queryAllByRole("radio")).toHaveLength(0);
   });
+
+  // ---- #248 req 6/8: banner + past-cutoff disclosure ----
+  const geoRates: NormalizedRate[] = [
+    rate({ carrier: "Grab", code: "grab-instant", service: "Instant", eta: "1 - 3 Hours", price: 19000, serviceType: "instant" }),
+    rate({ carrier: "Grab", code: "grab-sameday", service: "Same Day", eta: "1 days", price: 12000, serviceType: "same_day" }),
+    rate({ carrier: "Gojek", code: "gojek-sameday", service: "Same Day", eta: "1 days", price: 13000, serviceType: "sameday" }),
+    // anomaly: grab row CODED instant but typed same_day -> type wins (labeled)
+    rate({ carrier: "Grab", code: "grab-weird", service: "InstantX", eta: "1 days", price: 14000, serviceType: "same_day" }),
+    // jne can never be labeled same-day even with a weird type (courier gate)
+    rate({ carrier: "JNE", code: "jne-reg", service: "REG", eta: "2 - 3 days", price: 11000, serviceType: "regular" }),
+  ];
+
+  // #248 pass-3 teeth: both conjunction clauses need a NEGATIVE that lands
+  // above SECTION_VISIBLE_COUNT=3. geoRates alone lets you delete either the
+  // courier clause or the type clause and stay green (the surviving clause
+  // masks the mutant, and grab-instant sat below the fold). This fixture
+  // puts lalamove/same_day-TYPED (courier clause) and grab/instant-TYPED
+  // (type clause) both inside the visible 3, prices sorted 12000/12500/13000.
+  const conjunctionRates: NormalizedRate[] = [
+    rate({ carrier: "Grab", code: "grab-sameday", service: "Same Day", eta: "1 days", price: 12000, serviceType: "same_day" }),
+    rate({ carrier: "Lalamove", code: "lala-sameday", service: "Same Day", eta: "1 days", price: 12500, serviceType: "same_day" }),
+    rate({ carrier: "Grab", code: "grab-instant", service: "Instant", eta: "1 - 3 Hours", price: 13000, serviceType: "instant" }),
+  ];
+
+  it("#248: window banner renders above the sections", () => {
+    render(
+      <Wrapper
+        shippingRates={geoRates}
+        selectedShipping={null}
+        onSelect={vi.fn()}
+        windowBanner="Item di keranjang ini harus tiba hari ini — pesan sebelum 16:00 WIB, setelah itu hanya kurir Instan."
+      />
+    );
+    expect(screen.getByText(/harus tiba hari ini/i)).toBeInTheDocument();
+  });
+
+  it("#248: past-cutoff disclosure replaces the ETA only on grab/gojek same_day-class rows", () => {
+    render(
+      <Wrapper
+        shippingRates={geoRates}
+        selectedShipping={null}
+        onSelect={vi.fn()}
+        cutoff={{ pastCutoff: true, pickupIsTomorrow: true, morningPickupHour: 8, morningPickupMinute: 0 }}
+      />
+    );
+    // grab same_day rows (incl. the instant-CODED anomaly) + gojek sameday
+    // SECTION_VISIBLE_COUNT=3 collapses the 4th instan row: exactly the
+    // three same_day-class rows render (grab InstantX anomaly included —
+    // TYPE wins over the instant code; jne stays Reguler below the fold)
+    expect(screen.getAllByText("Tiba Besok pagi (08:00)")).toHaveLength(3);
+    const jne = screen.getByLabelText(/JNE REG/i);
+    expect(jne.closest("label")!.textContent).toContain("Tiba 2\u20133 hari");
+    expect(jne.closest("label")!.textContent).not.toMatch(/pagi/);
+  });
+
+  it("#248: courier clause — non-grab/gojek same_day-TYPED row never labeled (visible above fold)", () => {
+    render(
+      <Wrapper
+        shippingRates={conjunctionRates}
+        selectedShipping={null}
+        onSelect={vi.fn()}
+        cutoff={{ pastCutoff: true, pickupIsTomorrow: true, morningPickupHour: 8, morningPickupMinute: 0 }}
+      />
+    );
+    // only the grab same_day row gets it; lalamove typed same_day keeps ETA
+    expect(screen.getAllByText("Tiba Besok pagi (08:00)")).toHaveLength(1);
+    const lala = screen.getByLabelText(/Lalamove Same Day/i);
+    expect(lala.closest("label")!.textContent).toContain("Tiba 1 hari");
+    // grab row typed INSTANT keeps its own ETA — type clause not bypassable
+    const gi = screen.getByLabelText(/Grab Instant/i);
+    expect(gi.closest("label")!.textContent).not.toMatch(/pagi/);
+  });
+
+  it("#248: Saturday-resolved pickup labels 'Senin pagi', weekdays 'Besok pagi'", () => {
+    const { rerender } = render(
+      <Wrapper
+        shippingRates={[geoRates[1]]}
+        selectedShipping={null}
+        onSelect={vi.fn()}
+        cutoff={{ pastCutoff: true, pickupIsTomorrow: false, morningPickupHour: 8, morningPickupMinute: 0 }}
+      />
+    );
+    expect(screen.getByText("Tiba Senin pagi (08:00)")).toBeInTheDocument();
+    rerender(
+      <Wrapper
+        shippingRates={[geoRates[1]]}
+        selectedShipping={null}
+        onSelect={vi.fn()}
+        cutoff={{ pastCutoff: false, pickupIsTomorrow: true, morningPickupHour: 8, morningPickupMinute: 0 }}
+      />
+    );
+    // before cutoff: no disclosure at all, ETA renders (formatEta normalizes)
+    expect(screen.queryByText(/Besok pagi|Senin pagi/)).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/Grab Same Day/i).closest("label")!.textContent).toContain("Tiba 1 hari");
+  });
+
+  it("#248 loop scenario: filtered-by-window list leaves zero same-day rows to select", () => {
+    // this is what the hook delivers for an instant window past cutoff:
+    const instantOnly = geoRates.filter((r) => r.serviceType === "instant");
+    render(
+      <Wrapper shippingRates={instantOnly} selectedShipping={null} onSelect={vi.fn()} />
+    );
+    expect(screen.getAllByRole("radio")).toHaveLength(1);
+    expect(screen.queryByText(/Besok pagi|Senin pagi/)).not.toBeInTheDocument();
+  });
 });

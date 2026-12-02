@@ -40,6 +40,8 @@ export type SupabaseProduct = {
   is_active: boolean;
   is_global: boolean;
   is_global_discountable: boolean | null;
+  /** agr-ops migration 083 (issue #248): perishable delivery window. */
+  delivery_window?: 'standard' | 'same_day' | 'instant';
   total_sold_count: number;
   product_options: SupabaseProductOption[];
   product_variants: SupabaseProductVariant[];

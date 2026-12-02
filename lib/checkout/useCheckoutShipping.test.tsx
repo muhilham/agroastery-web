@@ -278,3 +278,219 @@ describe("useCheckoutShipping — quoteForAddress", () => {
     expect(mockFetch).not.toHaveBeenCalled();
   });
 });
+
+// ---- #248: delivery-window filter inside the quote choke point ----
+
+import type { DeliveryWindow } from "@/lib/shipping/deliveryWindow";
+import { DELIVERY_WINDOW_GEO_COPY } from "@/lib/shipping/deliveryWindow";
+
+const multiRateJson = () => ({
+  ok: true,
+  json: async () => ({
+    success: true,
+    pricing: [
+      {
+        courier_name: "JNE", courier_code: "jne",
+        courier_service_name: "REG", courier_service_code: "reg",
+        service_type: "regular", price: 12000, duration: "2 - 3 days", currency: "IDR",
+      },
+      {
+        courier_name: "Grab", courier_code: "grab",
+        courier_service_name: "Instan", courier_service_code: "instant",
+        service_type: "instant", price: 25000, duration: "1 - 2 hours", currency: "IDR",
+      },
+      {
+        courier_name: "Grab", courier_code: "grab",
+        courier_service_name: "Same Day", courier_service_code: "same_day",
+        service_type: "same_day", price: 18000, duration: "1 days", currency: "IDR",
+      },
+    ],
+  }),
+});
+
+function windowHarness(opts: {
+  defaultValues?: Partial<TForm>;
+  windowState: { window: DeliveryWindow; pastCutoff: boolean } | null;
+  onRequireMap?: () => void;
+  onWindowRetry?: () => void;
+}) {
+  const cart = [cartItem()];
+  const { result } = renderHook(() => {
+    const form = useForm<TForm>({
+      defaultValues: {
+        fullName: "", phone: "", fulfillmentMethod: "delivery",
+        ...opts.defaultValues,
+      } as TForm,
+    });
+    const api = useCheckoutShipping({
+      control: form.control,
+      cartItems: cart,
+      quoteGateOpen: true,
+      getValues: () => {
+        const [postalCode, lat, lng] = form.getValues(["postalCode", "lat", "lng"]);
+        return { postalCode, lat, lng };
+      },
+      windowState: opts.windowState,
+      onRequireMap: opts.onRequireMap,
+      onWindowRetry: opts.onWindowRetry,
+    });
+    return { form, ...api };
+  });
+  return result;
+}
+
+describe("useCheckoutShipping — #248 window filtering", () => {
+  it("restricted windowState filters the RETURNED list (hook returns [] when all rows drop)", async () => {
+    mockFetch.mockResolvedValue(multiRateJson());
+    // instant window: jne regular + same_day drop -> only grab instant survives
+    const result = windowHarness({
+      defaultValues: { lat: -6.2, lng: 106.8, postalCode: "" },
+      windowState: { window: "instant", pastCutoff: false },
+    });
+    // geo watch effect quotes on mount
+    await settleDebounce();
+    await waitFor(() => expect(mockFetch).toHaveBeenCalled());
+    await waitFor(() => expect(result.current.shippingRates.length).toBe(1));
+    expect(result.current.shippingRates[0].carrier).toMatch(/Grab/i);
+    expect(result.current.shippingRates[0].serviceType).toBe("instant");
+  });
+
+  it("post-filter EMPTY (raw non-empty, all rows dropped) -> void recipe + error copy + hook returns []", async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        success: true,
+        pricing: [
+          {
+            courier_name: "JNE", courier_code: "jne",
+            courier_service_name: "REG", courier_service_code: "reg",
+            service_type: "regular", price: 12000, duration: "2 - 3 days", currency: "IDR",
+          },
+        ],
+      }),
+    });
+    const r2 = windowHarness({
+      defaultValues: { lat: -6.2, lng: 106.8, postalCode: "" },
+      windowState: { window: "instant", pastCutoff: false },
+    });
+    await settleDebounce();
+    await waitFor(() => expect(r2.current.shippingError).toBe(
+      "produk ini hanya bisa dikirim Instan; alamat di luar jangkauan"
+    ));
+    expect(r2.current.shippingRates).toEqual([]);
+    expect(r2.current.selectedShipping).toBeNull();
+  });
+
+  it("partial drop (cutoff crossing): selected same_day row filtered out, list non-empty -> hook returns list WITHOUT it", async () => {
+    // spec req 2: 'no new code needed, but hook tests must cover it' — the
+    // void itself is ShippingSelector's existing selection-sync effect; the
+    // seam under test is the hook-RETURNED list after windowState flips.
+    mockFetch.mockResolvedValue(multiRateJson());
+    const cart = [cartItem()]; // stable ref — a fresh array per render spins the watch effect
+    const { result, rerender } = renderHook(
+      ({ ws }) => {
+        const form = useForm<TForm>({
+          defaultValues: {
+            fullName: "", phone: "", fulfillmentMethod: "delivery",
+            lat: -6.2, lng: 106.8, postalCode: "",
+          } as TForm,
+        });
+        const api = useCheckoutShipping({
+          control: form.control,
+          cartItems: cart,
+          quoteGateOpen: true,
+          getValues: () => {
+            const [postalCode, lat, lng] = form.getValues(["postalCode", "lat", "lng"]);
+            return { postalCode, lat, lng };
+          },
+          windowState: ws,
+        });
+        return api;
+      },
+      { initialProps: { ws: { window: "same_day", pastCutoff: false } as { window: DeliveryWindow; pastCutoff: boolean } } }
+    );
+    await settleDebounce();
+    await waitFor(() => expect(result.current.shippingRates.length).toBe(2)); // jne regular drops; grab same_day + grab instant stay
+    expect(result.current.shippingRates.map((r) => r.serviceType).sort()).toEqual(["instant", "same_day"]);
+
+    // cutoff crosses: same_day class drops, instant survives (partial drop)
+    rerender({ ws: { window: "same_day", pastCutoff: true } });
+    await waitFor(() => expect(result.current.shippingRates.length).toBe(1));
+    expect(result.current.shippingRates[0].serviceType).toBe("instant");
+    // the previously-selectable same_day code is GONE from the returned seam
+    expect(result.current.shippingRates.some((r) => r.raw?.courier_service_code === "same_day")).toBe(false);
+  });
+  it("postal-only destination with restricted window -> skip quote, geo copy, onRequireMap fired, no stale rates", async () => {
+    const onRequireMap = vi.fn();
+    mockFetch.mockResolvedValue(multiRateJson());
+    const result = windowHarness({
+      defaultValues: { postalCode: "40115" },
+      windowState: { window: "same_day", pastCutoff: false },
+      onRequireMap,
+    });
+    await settleDebounce();
+    // NO postal quote fired at all (skip before calculate)
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(result.current.shippingError).toBe(DELIVERY_WINDOW_GEO_COPY);
+    expect(result.current.shippingRates).toEqual([]);
+    expect(onRequireMap).toHaveBeenCalledTimes(1);
+  });
+
+  it("geo quote under windowState != null STILL posts couriers === CHECKOUT_COURIERS_GEO (narrowing is row filtering)", async () => {
+    mockFetch.mockResolvedValue(multiRateJson());
+    const result = windowHarness({
+      defaultValues: { lat: -6.2, lng: 106.8, postalCode: "" },
+      windowState: { window: "same_day", pastCutoff: false },
+    });
+    await settleDebounce();
+    await waitFor(() => expect(mockFetch).toHaveBeenCalled());
+    const body = JSON.parse(mockFetch.mock.calls[0][1].body);
+    expect(body.couriers).toBe(CHECKOUT_COURIERS_GEO);
+    // filtered: regular row dropped, same_day + instant kept
+    await waitFor(() => expect(result.current.shippingRates.length).toBe(2));
+  });
+
+  it("windowState null -> filter NO-OP (unfiltered list renders)", async () => {
+    mockFetch.mockResolvedValue(multiRateJson());
+    const result = windowHarness({
+      defaultValues: { lat: -6.2, lng: 106.8, postalCode: "" },
+      windowState: null,
+    });
+    await settleDebounce();
+    await waitFor(() => expect(result.current.shippingRates.length).toBe(3));
+  });
+
+  it("refreshAfterDrift with null windowState calls onWindowRetry exactly once, then requotes", async () => {
+    mockFetch.mockResolvedValue(multiRateJson());
+    const onWindowRetry = vi.fn();
+    const result = windowHarness({
+      defaultValues: { lat: -6.2, lng: 106.8, postalCode: "" },
+      windowState: null,
+      onWindowRetry,
+    });
+    await settleDebounce();
+    await waitFor(() => expect(mockFetch).toHaveBeenCalled());
+    mockFetch.mockClear();
+    await act(async () => {
+      result.current.refreshAfterDrift();
+    });
+    expect(onWindowRetry).toHaveBeenCalledTimes(1);
+    expect(result.current.selectedShipping).toBeNull();
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(1)); // re-quote went out
+
+    // with a non-null windowState the retry must NOT fire
+    mockFetch.mockClear();
+    const r2 = windowHarness({
+      defaultValues: { lat: -6.2, lng: 106.8, postalCode: "" },
+      windowState: { window: "same_day", pastCutoff: false },
+      onWindowRetry,
+    });
+    await settleDebounce();
+    await waitFor(() => expect(mockFetch).toHaveBeenCalled());
+    onWindowRetry.mockClear();
+    await act(async () => {
+      r2.current.refreshAfterDrift();
+    });
+    expect(onWindowRetry).not.toHaveBeenCalled();
+  });
+});

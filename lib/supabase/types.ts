@@ -918,6 +918,7 @@ export type Database = {
           base_price: number
           category_ids: string[] | null
           created_at: string
+          delivery_window: string
           description: string | null
           id: string
           image_url: string | null
@@ -936,6 +937,7 @@ export type Database = {
           base_price: number
           category_ids?: string[] | null
           created_at?: string
+          delivery_window?: string
           description?: string | null
           id?: string
           image_url?: string | null
@@ -954,6 +956,7 @@ export type Database = {
           base_price?: number
           category_ids?: string[] | null
           created_at?: string
+          delivery_window?: string
           description?: string | null
           id?: string
           image_url?: string | null

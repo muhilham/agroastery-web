@@ -122,6 +122,11 @@ describe("checkout page — no-rates recovery panel (#143/#142)", () => {
       await new Promise((r) => setTimeout(r, 300));
     });
     expect(screen.queryByText(/kurir/i)).not.toBeInTheDocument();
-    expect(mockFetch).not.toHaveBeenCalled();
+    // #248: the mount-time delivery-window lookup is expected; the guard here
+    // is that no SHIPPING QUOTE fires before a destination exists.
+    const quoteCalls = mockFetch.mock.calls.filter(
+      ([url]) => !String(url).includes("/api/checkout/delivery-window")
+    );
+    expect(quoteCalls).toHaveLength(0);
   });
 });

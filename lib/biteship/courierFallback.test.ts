@@ -420,4 +420,146 @@ describe('attemptCourierFallback (#200: re-quote, pick, book, notify)', () => {
     expect(typeof params.originLatitude).toBe('number');
     expect(params.destinationLatitude).toBe(-6.26);
   });
+
+  // ---- #248 req 7: window-aware tier demotion ----
+  it("#248: instant-window order demotes same_day candidates to tier 3 (never auto-applicable)", () => {
+    // failed pair is grab/same_day; candidates EXCLUDE it (same-courier
+    // instan survivors, cross-courier instan, an unknown-type row)
+    const candidates = [
+      rate('gojek', 'instant', 14000, 'instant'),  // tier 2: instan, allowed
+      rate('grab', 'instant', 16000, 'INSTANT'),   // tier 1: same courier, spelling variant
+      rate('lalamove', 'car', 13000, 'same_day'),  // same_day class outside instant window -> tier 3
+      rate('jne', 'reg', 12500, undefined),        // absent type -> regular -> tier 3 (fail-closed)
+    ];
+    const ranked = rankFallbackCandidates(candidates as never, {
+      courierCode: 'grab',
+      serviceCode: 'same_day',
+      budget: 20000,
+    }, 'instant');
+    const byPair = new Map(ranked.map((c) => [`${c.rate.courier_code}/${c.rate.courier_service_code}`, c]));
+    expect(byPair.get('grab/instant')!.tier).toBe(1);
+    expect(byPair.get('gojek/instant')!.tier).toBe(2);
+    expect(byPair.get('lalamove/car')!.tier).toBe(3); // would be tier 2 under standard
+    expect(byPair.get('jne/reg')!.tier).toBe(3);
+    const auto = autoApplicableCandidates(ranked).map((c) => `${c.rate.courier_code}/${c.rate.courier_service_code}`);
+    expect(auto.sort()).toEqual(['gojek/instant', 'grab/instant']);
+  });
+
+  it("#248: absent service_type fails closed for restricted windows, unchanged for standard default", () => {
+    const candidates = [rate('gojek', 'sameday', 12000, undefined)];
+    const restricted = rankFallbackCandidates(candidates as never, {
+      courierCode: 'grab', serviceCode: 'instant', budget: 20000,
+    }, 'same_day');
+    expect(restricted[0].tier).toBe(3); // unknown -> regular -> demoted
+    const standard = rankFallbackCandidates(candidates as never, {
+      courierCode: 'grab', serviceCode: 'instant', budget: 20000,
+    });
+    expect(standard[0].tier).toBe(3); // regular vs selected instant pair: pre-existing tier 3
+    // same_day-typed rate under standard window: tier 2 exactly as today
+    const stdTyped = rankFallbackCandidates([rate('gojek', 'sameday', 12000, 'same_day')] as never, {
+      courierCode: 'grab', serviceCode: 'instant', budget: 20000,
+    });
+    expect(stdTyped[0].tier).toBe(2);
+  });
+});
+
+// ---- #248 req 7: the attemptCourierFallback INTEGRATION seam. The direct
+// rankFallbackCandidates tests above do NOT prove attemptCourierFallback
+// threads the resolved window (deleting its 3rd arg is mutation-invisible
+// without these) nor that a resolver throw reaches the alert path. ----
+describe('attemptCourierFallback — #248 window threading (integration)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    UPDATE_CALLS.length = 0;
+  });
+  function windowedChain(value: unknown, error: unknown = null) {
+    const c = Object.assign(Promise.resolve({ data: value, error }), {
+      select: vi.fn(),
+      eq: vi.fn(),
+      in: vi.fn(),
+      is: vi.fn(),
+      single: vi.fn(),
+      maybeSingle: vi.fn(),
+    });
+    c.select.mockReturnValue(c);
+    c.eq.mockReturnValue(c);
+    c.in.mockReturnValue(c);
+    c.is.mockReturnValue(c);
+    c.single.mockResolvedValue({ data: value, error });
+    c.maybeSingle.mockResolvedValue({ data: value, error });
+    return c;
+  }
+
+  // ecom_order_items is queried TWICE per attempt (the function's own rows
+  // for the re-quote FIRST, then getOrderDeliveryWindow's variant_id
+  // projection) — itemsErrorOn=2 fails only the RESOLVER's query.
+  function installWindowed(opts: {
+    window: 'instant' | 'standard';
+    itemsErrorOn?: 2;
+  }) {
+    UPDATE_CALLS.length = 0;
+    let itemsCalls = 0;
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'ecom_orders') {
+        return {
+          select: () => windowedChain(ORDER_ROW),
+          update: (payload: Record<string, unknown>) => {
+            UPDATE_CALLS.push(payload);
+            return windowedChain([{ id: 'order-1' }]);
+          },
+        };
+      }
+      if (table === 'ecom_order_items') {
+        return {
+          select: () => {
+            itemsCalls += 1;
+            const fail = opts.itemsErrorOn === 2 && itemsCalls === 2;
+            return windowedChain(
+              fail
+                ? null
+                : [{ variant_id: 'v1', product_name: 'Coffee', unit_price: 150000, quantity: 1, ship_weight_grams: 500 }],
+              fail ? { message: '42703 column products.delivery_window does not exist' } : null
+            );
+          },
+        };
+      }
+      if (table === 'product_variants') {
+        return { select: () => windowedChain([{ id: 'v1', product_id: 'p1' }]) };
+      }
+      if (table === 'products') {
+        return {
+          select: () => windowedChain([{ id: 'p1', delivery_window: opts.window }]),
+        };
+      }
+      return { select: () => windowedChain(null), update: () => windowedChain(null) };
+    });
+  }
+
+  it('instant-window order: in-budget same_day candidate is demoted — applied is always instan', async () => {
+    installWindowed({ window: 'instant' });
+    mockFetchRates.mockResolvedValue([
+      ...LANE,
+      // tier 2 (cross-courier) and IN budget: under a standard window this
+      // would be auto-appliable; the threaded instant window must veto it
+      rate('sicepat', 'sameday_alt', 19000, 'same_day', '4-8 hours'),
+    ]);
+    mockCreateDraft.mockResolvedValue(undefined);
+    const out = await attemptCourierFallback('order-1');
+    expect(out.kind).toBe('applied');
+    if (out.kind === 'applied') {
+      expect(out.applied.rate.service_type).toMatch(/instant/i);
+      expect(out.applied.rate.courier_service_code).not.toMatch(/same_?day/i);
+    }
+  });
+
+  it('window resolver throw -> no_candidates with the window-reason, never books a draft', async () => {
+    installWindowed({ window: 'standard', itemsErrorOn: 2 });
+    mockFetchRates.mockResolvedValue(LANE);
+    const out = await attemptCourierFallback('order-1');
+    expect(out.kind).toBe('no_candidates');
+    if (out.kind === 'no_candidates') {
+      expect(out.reason).toMatch(/window resolver failed/);
+    }
+    expect(mockCreateDraft).not.toHaveBeenCalled();
+  });
 });
