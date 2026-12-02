@@ -6,7 +6,7 @@
  * voided, pay disabled);
  * CUTOFF_PASSED -> terminal banner with server-sourced time.
  */
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
 import type { CartItem } from "@/lib/stores/cart";
 
@@ -53,6 +53,29 @@ vi.mock("@/lib/supabase/client", () => ({
 
 import CheckoutPageContent from "../checkout-page-content";
 
+const DELIVERY_WINDOW_GEO_COPY_EXPECT = "Produk ini hanya bisa dikirim Instan/Same-day — tandai lokasi di peta untuk menghitung ongkir, atau pilih Ambil Sendiri.";
+
+// #248 M3: force the refreshAfterDrift()===false return path deterministically
+// (a real race between submit and destination-clear is flaky) while every
+// other hook value stays REAL.
+const mockFlags = vi.hoisted(() => ({ driftFalse: false }));
+vi.mock("@/lib/checkout/useCheckoutShipping", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/checkout/useCheckoutShipping")>();
+  return {
+    ...actual,
+    useCheckoutShipping: (opts: Parameters<typeof actual.useCheckoutShipping>[0]) => {
+      const api = actual.useCheckoutShipping(opts);
+      if (!mockFlags.driftFalse) return api;
+      return {
+        ...api,
+        refreshAfterDrift: () => {
+          api.setSelectedShipping(null); // same void the real fn does first
+          return false; // destination treated as unusable
+        },
+      };
+    },
+  };
+});
 const mockFetch = vi.fn();
 global.fetch = mockFetch;
 
@@ -133,6 +156,9 @@ beforeEach(() => {
 });
 
 describe("#248 page-level submit-gate mapping", () => {
+  afterEach(() => {
+    mockFlags.driftFalse = false;
+  });
   it("COURIER_NOT_ALLOWED 400: voids stale selection (pay disabled after settle) + drift requote fires", async () => {
     let checkoutCalls = 0;
     mockFetch.mockImplementation(async (url: string) => {
@@ -219,5 +245,34 @@ describe("#248 page-level submit-gate mapping", () => {
     ).toBeInTheDocument();
     // terminal banner, not the generic no-destination escape hatch
     expect(screen.queryByText(/pilih ulang/i)).not.toBeInTheDocument();
+  });
+
+  it("COURIER_NOT_ALLOWED + refreshAfterDrift()===false -> no-destination copy, voided selection, NO re-quote fetch", async () => {
+    // the false branch (page :326-331) is spec-mandated coverage: no silent
+    // zero-rate dead end. refreshAfterDrift is forced false via the hook
+    // passthrough above; everything else (fetch, reset, panels) is real.
+    mockFlags.driftFalse = true;
+    routeFetch({ status: 400, body: { error: "x", code: "COURIER_NOT_ALLOWED" } });
+    render(<CheckoutPageContent />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /pilih lokasi di peta/i }));
+    fireEvent.click(await screen.findByTestId("map-pin"));
+    await settle();
+    const pay = screen.getByRole("button", { name: /bayar sekarang/i });
+    await waitFor(() => expect(pay).toBeEnabled());
+    await fillBasics();
+    fireEvent.click(pay);
+
+    // false branch: submit slot gets the no-destination geo copy (not the
+    // re-select copy), selection voided => pay gated, and requote DID NOT
+    // run: exactly one rates fetch total
+    const geoCopy = await screen.findAllByText(/tandai lokasi di peta/i);
+    expect(geoCopy.length).toBeGreaterThanOrEqual(1);
+    await waitFor(() => expect(pay).toBeDisabled());
+    const rateCalls = mockFetch.mock.calls.filter(([u]) => String(u).includes("/api/shipping/rates")).length;
+    expect(rateCalls).toBe(1);
+    // the false branch overwrote the submit slot with the no-destination copy
+    // (plan.shippingError "pilih ulang" may persist in the amber slot — fine)
+    expect(screen.getByText(DELIVERY_WINDOW_GEO_COPY_EXPECT)).toBeInTheDocument();
   });
 });

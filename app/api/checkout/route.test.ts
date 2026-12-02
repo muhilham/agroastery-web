@@ -575,6 +575,25 @@ describe("POST /api/checkout", () => {
     expect(res.status).toBe(400);
     expect((await res.json()).code).toBe("CUTOFF_PASSED");
   });
+  it("#248: non-grab same_day-TYPED rate past cutoff -> CUTOFF_PASSED not COURIER_NOT_ALLOWED (gate is type-based, not label-based)", async () => {
+    dbWithWindow("same_day");
+    mockIsPastCutoff.mockReturnValue(true);
+    mockFetchBiteshipRates.mockResolvedValue([
+      { ...rateEntry(15000, "lalamove", "sameday"), service_type: "same_day" },
+    ]);
+    const res = await POST(
+      checkoutReq({
+        ...baseBody,
+        shippingAddress: geoAddr,
+        shippingCourier: "lalamove",
+        shippingService: "sameday",
+      })
+    );
+    expect(res.status).toBe(400);
+    // req 4 same-day CLASS = classifyServiceClass(service_type), courier-
+    // agnostic — terminal cutoff banner, not the re-select flow
+    expect((await res.json()).code).toBe("CUTOFF_PASSED");
+  });
 
   it("#248: absent service_type on the matched row -> fail-closed COURIER_NOT_ALLOWED", async () => {
     dbWithWindow("instant");

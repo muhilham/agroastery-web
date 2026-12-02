@@ -79,7 +79,8 @@ export function useDeliveryWindow(cartItems: CartItem[]) {
           !json ||
           typeof json !== "object" ||
           !VALID_WINDOWS.has(json.window) ||
-          typeof json.cutoffAt !== "string"
+          typeof json.cutoffAt !== "string" ||
+          typeof json.pastCutoff !== "boolean"
         ) {
           throw new Error("malformed delivery-window payload");
         }

@@ -381,6 +381,45 @@ describe("useCheckoutShipping — #248 window filtering", () => {
     expect(r2.current.selectedShipping).toBeNull();
   });
 
+  it("partial drop (cutoff crossing): selected same_day row filtered out, list non-empty -> hook returns list WITHOUT it", async () => {
+    // spec req 2: 'no new code needed, but hook tests must cover it' — the
+    // void itself is ShippingSelector's existing selection-sync effect; the
+    // seam under test is the hook-RETURNED list after windowState flips.
+    mockFetch.mockResolvedValue(multiRateJson());
+    const cart = [cartItem()]; // stable ref — a fresh array per render spins the watch effect
+    const { result, rerender } = renderHook(
+      ({ ws }) => {
+        const form = useForm<TForm>({
+          defaultValues: {
+            fullName: "", phone: "", fulfillmentMethod: "delivery",
+            lat: -6.2, lng: 106.8, postalCode: "",
+          } as TForm,
+        });
+        const api = useCheckoutShipping({
+          control: form.control,
+          cartItems: cart,
+          quoteGateOpen: true,
+          getValues: () => {
+            const [postalCode, lat, lng] = form.getValues(["postalCode", "lat", "lng"]);
+            return { postalCode, lat, lng };
+          },
+          windowState: ws,
+        });
+        return api;
+      },
+      { initialProps: { ws: { window: "same_day", pastCutoff: false } as { window: DeliveryWindow; pastCutoff: boolean } } }
+    );
+    await settleDebounce();
+    await waitFor(() => expect(result.current.shippingRates.length).toBe(2)); // jne regular drops; grab same_day + grab instant stay
+    expect(result.current.shippingRates.map((r) => r.serviceType).sort()).toEqual(["instant", "same_day"]);
+
+    // cutoff crosses: same_day class drops, instant survives (partial drop)
+    rerender({ ws: { window: "same_day", pastCutoff: true } });
+    await waitFor(() => expect(result.current.shippingRates.length).toBe(1));
+    expect(result.current.shippingRates[0].serviceType).toBe("instant");
+    // the previously-selectable same_day code is GONE from the returned seam
+    expect(result.current.shippingRates.some((r) => r.raw?.courier_service_code === "same_day")).toBe(false);
+  });
   it("postal-only destination with restricted window -> skip quote, geo copy, onRequireMap fired, no stale rates", async () => {
     const onRequireMap = vi.fn();
     mockFetch.mockResolvedValue(multiRateJson());

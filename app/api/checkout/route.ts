@@ -10,7 +10,6 @@ import {
   mostRestrictiveWindow,
   allowedClassesForCart,
   classifyServiceClass,
-  isSameDayWindowRate,
   DELIVERY_WINDOW_GEO_COPY,
   type DeliveryWindow,
 } from "@/lib/shipping/deliveryWindow";
@@ -299,11 +298,13 @@ export async function POST(request: NextRequest) {
         const wib = wibNow();
         const serverPastCutoff = isTimePastCutoff(wib.getHours(), wib.getMinutes());
         // Restricted window + same-day class past cutoff -> terminal (the
-        // client normally drops these rows; this is the bypass gate). Checked
-        // BEFORE the allowed-set test so the buyer gets the actionable
-        // "cutoff passed, pick Instan/pickup" banner instead of a generic
-        // stale-selection 400 for the same pair.
-        if (serverPastCutoff && isSameDayWindowRate(match)) {
+        // client normally drops these rows; this is the bypass gate). "Same-day
+        // class" = classifyServiceClass(service_type) === "same_day" (spec's
+        // definition for reqs 2/4) — courier-agnostic, NOT req 6's label
+        // conjunction (isSameDayWindowRate), so a lalamove/sameday-typed row
+        // past cutoff gets the actionable CUTOFF_PASSED banner instead of a
+        // generic stale-selection 400. Checked BEFORE the allowed-set test.
+        if (serverPastCutoff && classifyServiceClass(match.service_type) === "same_day") {
           return NextResponse.json(
             { error: "Batas order same-day sudah lewat untuk produk ini", code: "CUTOFF_PASSED" },
             { status: 400 }
