@@ -462,3 +462,104 @@ describe('attemptCourierFallback (#200: re-quote, pick, book, notify)', () => {
     expect(stdTyped[0].tier).toBe(2);
   });
 });
+
+// ---- #248 req 7: the attemptCourierFallback INTEGRATION seam. The direct
+// rankFallbackCandidates tests above do NOT prove attemptCourierFallback
+// threads the resolved window (deleting its 3rd arg is mutation-invisible
+// without these) nor that a resolver throw reaches the alert path. ----
+describe('attemptCourierFallback — #248 window threading (integration)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    UPDATE_CALLS.length = 0;
+  });
+  function windowedChain(value: unknown, error: unknown = null) {
+    const c = Object.assign(Promise.resolve({ data: value, error }), {
+      select: vi.fn(),
+      eq: vi.fn(),
+      in: vi.fn(),
+      is: vi.fn(),
+      single: vi.fn(),
+      maybeSingle: vi.fn(),
+    });
+    c.select.mockReturnValue(c);
+    c.eq.mockReturnValue(c);
+    c.in.mockReturnValue(c);
+    c.is.mockReturnValue(c);
+    c.single.mockResolvedValue({ data: value, error });
+    c.maybeSingle.mockResolvedValue({ data: value, error });
+    return c;
+  }
+
+  // ecom_order_items is queried TWICE per attempt (the function's own rows
+  // for the re-quote FIRST, then getOrderDeliveryWindow's variant_id
+  // projection) — itemsErrorOn=2 fails only the RESOLVER's query.
+  function installWindowed(opts: {
+    window: 'instant' | 'standard';
+    itemsErrorOn?: 2;
+  }) {
+    UPDATE_CALLS.length = 0;
+    let itemsCalls = 0;
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'ecom_orders') {
+        return {
+          select: () => windowedChain(ORDER_ROW),
+          update: (payload: Record<string, unknown>) => {
+            UPDATE_CALLS.push(payload);
+            return windowedChain([{ id: 'order-1' }]);
+          },
+        };
+      }
+      if (table === 'ecom_order_items') {
+        return {
+          select: () => {
+            itemsCalls += 1;
+            const fail = opts.itemsErrorOn === 2 && itemsCalls === 2;
+            return windowedChain(
+              fail
+                ? null
+                : [{ variant_id: 'v1', product_name: 'Coffee', unit_price: 150000, quantity: 1, ship_weight_grams: 500 }],
+              fail ? { message: '42703 column products.delivery_window does not exist' } : null
+            );
+          },
+        };
+      }
+      if (table === 'product_variants') {
+        return { select: () => windowedChain([{ id: 'v1', product_id: 'p1' }]) };
+      }
+      if (table === 'products') {
+        return {
+          select: () => windowedChain([{ id: 'p1', delivery_window: opts.window }]),
+        };
+      }
+      return { select: () => windowedChain(null), update: () => windowedChain(null) };
+    });
+  }
+
+  it('instant-window order: in-budget same_day candidate is demoted — applied is always instan', async () => {
+    installWindowed({ window: 'instant' });
+    mockFetchRates.mockResolvedValue([
+      ...LANE,
+      // tier 2 (cross-courier) and IN budget: under a standard window this
+      // would be auto-appliable; the threaded instant window must veto it
+      rate('sicepat', 'sameday_alt', 19000, 'same_day', '4-8 hours'),
+    ]);
+    mockCreateDraft.mockResolvedValue(undefined);
+    const out = await attemptCourierFallback('order-1');
+    expect(out.kind).toBe('applied');
+    if (out.kind === 'applied') {
+      expect(out.applied.rate.service_type).toMatch(/instant/i);
+      expect(out.applied.rate.courier_service_code).not.toMatch(/same_?day/i);
+    }
+  });
+
+  it('window resolver throw -> no_candidates with the window-reason, never books a draft', async () => {
+    installWindowed({ window: 'standard', itemsErrorOn: 2 });
+    mockFetchRates.mockResolvedValue(LANE);
+    const out = await attemptCourierFallback('order-1');
+    expect(out.kind).toBe('no_candidates');
+    if (out.kind === 'no_candidates') {
+      expect(out.reason).toMatch(/window resolver failed/);
+    }
+    expect(mockCreateDraft).not.toHaveBeenCalled();
+  });
+});

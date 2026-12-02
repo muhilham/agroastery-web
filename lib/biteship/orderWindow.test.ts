@@ -12,22 +12,31 @@ vi.mock("@/lib/supabase/server", () => ({
   createSupabaseAdminClient: () => ({ from: mockFrom }),
 }));
 
+// records every select projection per table (req 7 teeth: variant_id must
+// actually be selected — a dropped projection collapses orders to standard)
+const selectCalls: Array<[string, string]> = [];
 function tableHandlers(map: Record<string, Promise<{ data?: unknown[]; error: { message: string } | null }>>) {
   mockFrom.mockImplementation((table: string) => {
     const handler = map[table];
     if (!handler) {
       return {
-        select: () => ({
-          eq: () => Promise.resolve({ data: null, error: null }),
-          in: () => Promise.resolve({ data: null, error: null }),
-        }),
+        select: (proj: string) => {
+          selectCalls.push([table, proj]);
+          return {
+            eq: () => Promise.resolve({ data: null, error: null }),
+            in: () => Promise.resolve({ data: null, error: null }),
+          };
+        },
       };
     }
     return {
-      select: () => ({
-        eq: () => ({ then: handler.then.bind(handler) }),
-        in: () => ({ then: handler.then.bind(handler) }),
-      }),
+      select: (proj: string) => {
+        selectCalls.push([table, proj]);
+        return {
+          eq: () => ({ then: handler.then.bind(handler) }),
+          in: () => ({ then: handler.then.bind(handler) }),
+        };
+      },
     };
   });
 }
@@ -37,7 +46,10 @@ function rows(data: unknown[], error: { message: string } | null = null) {
   return Promise.resolve({ data, error });
 }
 
-beforeEach(() => mockFrom.mockReset());
+beforeEach(() => {
+  selectCalls.length = 0;
+  mockFrom.mockReset();
+});
 
 describe("getOrderDeliveryWindow", () => {
   it("most restrictive across products (instant beats same_day beats standard)", async () => {
@@ -87,5 +99,9 @@ describe("getOrderDeliveryWindow", () => {
     await getOrderDeliveryWindow("o1");
     const itemsCall = mockFrom.mock.calls.find(([t]) => t === "ecom_order_items");
     expect(itemsCall).toBeDefined();
+    // real teeth: the projection MUST be variant_id (a dropped select or a
+    // wrong column silently collapses every order to "standard")
+    const itemsProj = selectCalls.filter(([t]) => t === "ecom_order_items").map(([, pr]) => pr);
+    expect(itemsProj).toContain("variant_id");
   });
 });
