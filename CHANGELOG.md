@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.39.0](https://github.com/muhilham/agroastery-web/compare/v0.38.5...v0.39.0) (2026-12-02)
+
+
+### Features
+
+* **checkout:** same-day-only delivery window for perishables ([#248](https://github.com/muhilham/agroastery-web/issues/248)) ([#249](https://github.com/muhilham/agroastery-web/issues/249)) ([731a881](https://github.com/muhilham/agroastery-web/commit/731a881d43ea77692084fb319aafddb2cd43c5fa))
+
 ## [0.38.5](https://github.com/muhilham/agroastery-web/compare/v0.38.4...v0.38.5) (2026-11-12)
 
 
