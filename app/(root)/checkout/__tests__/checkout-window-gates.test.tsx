@@ -133,18 +133,14 @@ beforeEach(() => {
 });
 
 describe("#248 page-level submit-gate mapping", () => {
-  it("COURIER_NOT_ALLOWED 400: voids selection (pay disabled) + re-select copy + drift requote", async () => {
+  it("COURIER_NOT_ALLOWED 400: voids stale selection (pay disabled after settle) + drift requote fires", async () => {
     let checkoutCalls = 0;
-    const rateCalls2 = false;
     mockFetch.mockImplementation(async (url: string) => {
       if (String(url).includes("/api/checkout/delivery-window")) return windowPayload();
       if (String(url).includes("/api/shipping/rates")) return ratesPayload();
       if (String(url).includes("/api/checkout")) {
         checkoutCalls += 1;
         return { ok: false, status: 400, json: async () => ({ error: "x", code: "COURIER_NOT_ALLOWED" }) };
-      }
-      if (rateCalls2) {
-        return { ok: false, status: 502, json: async () => ({ error: "rates down" }) };
       }
       throw new Error(`unexpected fetch ${url}`);
     });
