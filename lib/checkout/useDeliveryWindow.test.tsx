@@ -111,6 +111,34 @@ describe("useDeliveryWindow", () => {
     await waitFor(() => expect(result.current.windowState).toBeNull());
     await waitFor(() => expect(result.current.info).toBeNull());
   });
+
+  // shape-validation arms must each have their own failing test — pass 3
+  // showed deleting ANY single clause of the guard (here: pastCutoff) kept
+  // the whole suite green. payload() embeds the body behind json(), so
+  // mutate a raw body copy and serve it directly.
+  it.each([
+    ["missing pastCutoff", (p: Record<string, unknown>) => { delete p.pastCutoff; }] as const,
+    ["pastCutoff non-boolean", (p: Record<string, unknown>) => { p.pastCutoff = "nope"; }] as const,
+    ["missing cutoffAt", (p: Record<string, unknown>) => { delete p.cutoffAt; }] as const,
+    ["unknown window value", (p: Record<string, unknown>) => { p.window = "midnight"; }] as const,
+  ])("shape validation rejects %s -> null (endpoint-down semantics)", async (label: string, mutate: (p: Record<string, unknown>) => void) => {
+    const body: Record<string, unknown> = {
+      window: "same_day",
+      pastCutoff: false,
+      cutoffAt: new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString(),
+      cutoffHour: 16,
+      cutoffMinute: 0,
+      morningPickupHour: 8,
+      morningPickupMinute: 0,
+      morningPickupDate: "2026-09-01",
+      pickupIsTomorrow: true,
+    };
+    mutate(body);
+    mockFetch.mockResolvedValue({ ok: true, json: async () => body });
+    const { result } = renderHook(() => useDeliveryWindow(cart));
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(result.current.windowState).toBeNull());
+  });
 });
 
 describe("useDeliveryWindow — cutoff-crossing timer", () => {

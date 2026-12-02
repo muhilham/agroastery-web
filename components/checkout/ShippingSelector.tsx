@@ -8,7 +8,10 @@ import {
   formatEta,
   joinCarrierService,
 } from "@/lib/shipping/labels";
-import { classifyServiceClass } from "@/lib/shipping/deliveryWindow";
+import {
+  classifyServiceClass,
+  isSameDayWindowRate,
+} from "@/lib/shipping/deliveryWindow";
 import type { NormalizedRate } from "@/lib/types/shipping";
 import { Check } from "lucide-react";
 
@@ -104,9 +107,11 @@ export default function ShippingSelector({
   // day-math incl. the Sat skip) — no client date math.
   const cutoffDisclosure = (rate: NormalizedRate): string | null => {
     if (!cutoff || !cutoff.pastCutoff) return null;
-    const courier = (rate.raw?.courier_code ?? rate.carrier)?.toLowerCase();
-    if (courier !== "grab" && courier !== "gojek") return null;
-    if (classifyServiceClass(rate.serviceType) !== "same_day") return null;
+    // single source of truth: the unit-tested helper (deliveryWindow
+    // .test.ts locks courier-agnostic-vs-label conjunctions) — re-inlining
+    // the two clauses here made them mutation-invisible in this component
+    if (!isSameDayWindowRate({ ...rate.raw, serviceType: rate.serviceType }))
+      return null;
     const hh = String(cutoff.morningPickupHour).padStart(2, "0");
     const mm = String(cutoff.morningPickupMinute).padStart(2, "0");
     return `${cutoff.pickupIsTomorrow ? "Besok pagi" : "Senin pagi"} (${hh}:${mm})`;
