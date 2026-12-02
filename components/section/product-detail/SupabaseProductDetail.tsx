@@ -40,13 +40,18 @@ type Props = {
    */
   aggregateSoldCount?: number | null;
   /**
+   * #248 req 8: same-day cutoff wall-clock (server env, passed from the RSC
+   * page — the client component never imports scheduledDelivery.ts).
+   */
+  samedayCutoff?: { hour: number; minute: number } | null;
+  /**
    * Intent-first FAQ list (issue #235). Rendered visibly AND mirrored into the
    * FAQPage JSON-LD by page.tsx from the SAME array — Google parity rule.
    */
   faqs?: { question: string; answer: string }[];
 };
 
-const SupabaseProductDetail = ({ product, initialSelection, aggregateSoldCount = null, faqs = [] }: Props) => {
+const SupabaseProductDetail = ({ product, initialSelection, aggregateSoldCount = null, faqs = [], samedayCutoff = null }: Props) => {
   const router = useRouter();
   const OPTIONS: EmblaOptionsType = {};
   const { addToCart } = useCart();
@@ -216,6 +221,21 @@ const SupabaseProductDetail = ({ product, initialSelection, aggregateSoldCount =
                   {showAllChannelBadge ? formatAllChannelSold(aggregateSoldCount) : formatSoldCount(product.total_sold_count)}
                 </span>
               </span>
+            )}
+            {/* #248 req 8: perishable delivery-window notice before add-to-cart */}
+            {product.delivery_window === "instant" && (
+              <div className="inline-block px-2 py-0.5 bg-red-500/10 border border-red-500/30 rounded-full mb-4">
+                <span className="text-[11px] tablet:text-xs text-red-300 font-medium tracking-wide">
+                  Hanya kirim Instan
+                </span>
+              </div>
+            )}
+            {product.delivery_window === "same_day" && samedayCutoff && (
+              <div className="inline-block px-2 py-0.5 bg-amber-500/10 border border-amber-500/30 rounded-full mb-4">
+                <span className="text-[11px] tablet:text-xs text-amber-300 font-medium tracking-wide">
+                  Harus tiba hari ini — pesan sebelum {samedayCutoff.hour}:{String(samedayCutoff.minute).padStart(2, "0")} WIB untuk same-day
+                </span>
+              </div>
             )}
             <h1 className="text-primary text-sm tablet:text-base desktop:text-2xl tracking-widest font-normal uppercase leading-snug">
               {product.name}

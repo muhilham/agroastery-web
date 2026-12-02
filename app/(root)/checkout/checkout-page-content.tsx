@@ -31,6 +31,12 @@ import OrderSummary from "@/components/checkout/OrderSummary";
 import CheckoutForm from "@/components/checkout/CheckoutForm";
 import ShippingSelector from "@/components/checkout/ShippingSelector";
 import { useCheckoutShipping, destinationFromAddress } from "@/lib/checkout/useCheckoutShipping";
+import { useDeliveryWindow } from "@/lib/checkout/useDeliveryWindow";
+import { DELIVERY_WINDOW_GEO_COPY } from "@/lib/shipping/deliveryWindow";
+import {
+  planSubmitGate,
+  type SubmitGateCode,
+} from "@/lib/shipping/submitGate";
 
 export default function CheckoutPageContent() {
   const router = useRouter();
@@ -86,6 +92,9 @@ export default function CheckoutPageContent() {
     const [postalCode, lat, lng] = form.getValues(["postalCode", "lat", "lng"]);
     return { postalCode, lat, lng };
   }, [form]);
+  // #248: cart delivery-window state (server-backed; null => standard UX, the
+  // /api/checkout gate still enforces).
+  const deliveryWindow = useDeliveryWindow(cartItems);
   const {
     shippingRates,
     location,
@@ -94,12 +103,34 @@ export default function CheckoutPageContent() {
     selectedShipping,
     setSelectedShipping,
     resetShipping,
+    setShippingError,
     watchedLat,
     watchedLng,
     quoteForAddress,
     refreshAfterDrift,
     requoteDestination,
-  } = useCheckoutShipping({ control: form.control, cartItems, quoteGateOpen, getValues: getQuoteFields });
+  } = useCheckoutShipping({
+    control: form.control,
+    cartItems,
+    quoteGateOpen,
+    getValues: getQuoteFields,
+    windowState: deliveryWindow.windowState,
+    onRequireMap: () => setShowMap(true),
+    onWindowRetry: deliveryWindow.retryOnce,
+  });
+
+  // #248: restricted-cart banner time source (server fields only — never a
+  // NEXT_PUBLIC_ mirror of the cutoff). Null while the endpoint is down.
+  const windowBanner =
+    deliveryWindow.info && deliveryWindow.info.window !== "standard"
+      ? (() => {
+          const { cutoffHour, cutoffMinute, window } = deliveryWindow.info!;
+          const mm = String(cutoffMinute).padStart(2, "0");
+          return window === "instant"
+            ? "Item di keranjang ini hanya bisa dikirim kurir Instan."
+            : `Item di keranjang ini harus tiba hari ini — pesan sebelum ${cutoffHour}:${mm} WIB, setelah itu hanya kurir Instan.`;
+        })()
+      : null;
 
   const handleFulfillmentChange = useCallback(
     (method: "delivery" | "pickup") => {
@@ -270,6 +301,37 @@ export default function CheckoutPageContent() {
         if (data.code === "SHIPPING_RATE_STALE" || data.code === "SHIPPING_RATE_UNAVAILABLE") {
           refreshAfterDrift();
         }
+        // #248 req 4 — server-gate codes via the pure planSubmitGate seam
+        // (canonical order: resetShipping → setShippingError(copy) →
+        // destination/map flags → submitError banner; ≥2 gates coalesce).
+        const gateCodes = ["GEO_REQUIRED", "COURIER_NOT_ALLOWED", "CUTOFF_PASSED"];
+        const fired = gateCodes.filter((c) => c === data.code);
+        if (fired.length > 0) {
+          const plan = planSubmitGate(fired[0] as SubmitGateCode, {
+            cutoff: deliveryWindow.info
+              ? {
+                  hour: deliveryWindow.info.cutoffHour,
+                  minute: deliveryWindow.info.cutoffMinute,
+                }
+              : null,
+            serverError: typeof data.error === "string" ? data.error : null,
+          });
+          resetShipping();
+          if (plan.shippingError) setShippingError(plan.shippingError);
+          if (plan.setNoDestination) setNoDestination(true);
+          if (plan.setShowMap) setShowMap(true);
+          if (plan.submitError) setSubmitError(plan.submitError);
+          if (plan.requote) {
+            // COURIER_NOT_ALLOWED/CUTOFF_PASSED: refreshAfterDrift voids the
+            // selection, retries the window fetch once when windowState was
+            // null (onWindowRetry), then re-quotes through the same filtered
+            // pipeline; false = destination unusable -> no-dest copy.
+            if (!refreshAfterDrift()) {
+              setNoDestination(true);
+              setSubmitError(DELIVERY_WINDOW_GEO_COPY);
+            }
+          }
+        }
         setIsSubmitting(false);
         return;
       }
@@ -433,6 +495,17 @@ export default function CheckoutPageContent() {
                 selectedShipping={selectedShipping}
                 onSelect={setSelectedShipping}
                 isLoading={isLoadingShipping}
+                windowBanner={windowBanner}
+                cutoff={
+                  deliveryWindow.info
+                    ? {
+                        pastCutoff: deliveryWindow.info.pastCutoff,
+                        pickupIsTomorrow: deliveryWindow.info.pickupIsTomorrow,
+                        morningPickupHour: deliveryWindow.info.morningPickupHour,
+                        morningPickupMinute: deliveryWindow.info.morningPickupMinute,
+                      }
+                    : null
+                }
               />
             )}
 

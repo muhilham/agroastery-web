@@ -1,6 +1,7 @@
 import { createSupabaseAdminClient } from '@/lib/supabase/server';
 import { checkoutOriginGeo, checkoutOriginPostal } from '@/lib/checkout/shippingQuote';
 import { getSchedulingFields } from './scheduledDelivery';
+import { getOrderDeliveryWindow } from './orderWindow';
 
 type BiteshipDraftResponse = {
   success: boolean;
@@ -63,7 +64,9 @@ export async function createBiteshipDraft(
 
   const { data: items, error: itemsError } = await supabase
     .from('ecom_order_items')
-    .select('product_name, unit_price, quantity, ship_weight_grams')
+    // #248: variant_id is the join edge for the window resolver's product
+    // lookup (FK ecom_order_items_variant_id_fkey, schema.sql:1733).
+    .select('variant_id, product_name, unit_price, quantity, ship_weight_grams')
     .eq('order_id', orderId);
 
   if (itemsError || !items || items.length === 0) {
@@ -84,6 +87,10 @@ export async function createBiteshipDraft(
   // previously an empty ORIGIN_LATITUDE produced a Number("") === 0 origin.
   const originGeo = checkoutOriginGeo();
   const originPostal = checkoutOriginPostal(); // #154 D: same source as quotes
+
+  // #248 req 5: fail-loud shared resolver (throws on query error — never
+  // defaults to standard; the draft retries instead).
+  const window = await getOrderDeliveryWindow(orderId);
 
   const includeItemCategory = shouldSendItemCategory(
     order.shipping_courier,
@@ -111,7 +118,10 @@ export async function createBiteshipDraft(
 
     courier_company: order.shipping_courier,
     courier_type: order.shipping_service,
-    ...getSchedulingFields(order.shipping_courier, order.shipping_service, referenceId),
+    // #248: restricted windows never get the silent next-morning reschedule.
+    // NOTE: referenceId is composite on retry (`${orderId}--retry-N-ts`,
+    // retryDraft.ts:172) — the window is ALWAYS resolved from orderId.
+    ...getSchedulingFields(order.shipping_courier, order.shipping_service, referenceId, window),
     ...(order.notes ? { order_note: order.notes } : {}),
     reference_id: referenceId,
 

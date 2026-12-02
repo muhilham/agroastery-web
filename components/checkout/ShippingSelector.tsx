@@ -8,6 +8,7 @@ import {
   formatEta,
   joinCarrierService,
 } from "@/lib/shipping/labels";
+import { classifyServiceClass } from "@/lib/shipping/deliveryWindow";
 import type { NormalizedRate } from "@/lib/types/shipping";
 import { Check } from "lucide-react";
 
@@ -17,6 +18,16 @@ interface ShippingSelectorProps {
   onSelect: (rate: NormalizedRate | null) => void;
   /** Quote in flight — announced to assistive tech via aria-live (#157). */
   isLoading?: boolean;
+  /** #248 req 8: restricted-cart cutoff banner copy (times sourced from the
+   * delivery-window endpoint's server fields — never a NEXT_PUBLIC mirror). */
+  windowBanner?: string | null;
+  /** #248 req 6: past-cutoff disclosure inputs (all server-computed). */
+  cutoff?: {
+    pastCutoff: boolean;
+    pickupIsTomorrow: boolean;
+    morningPickupHour: number;
+    morningPickupMinute: number;
+  } | null;
 }
 
 /** Rates visible per section before its "Lihat N opsi lainnya" collapse
@@ -30,6 +41,8 @@ export default function ShippingSelector({
   selectedShipping,
   onSelect,
   isLoading = false,
+  windowBanner = null,
+  cutoff = null,
 }: ShippingSelectorProps) {
   // Price-ascending globally: index 0 is the cheapest rate, and within each
   // section the same order holds.
@@ -82,6 +95,23 @@ export default function ShippingSelector({
     }
   }, [sortedRates, selectedShipping, onSelect]);
 
+  // #248 req 6: past-cutoff same-day disclosure. Gate is the CONJUNCTION —
+  // courier ∈ {grab, gojek} AND classifyServiceClass(serviceType) === same_day.
+  // classifyServiceClass (service_type), NOT isSameDayCourier (code match):
+  // a grab rate coded `instant` but typed `same_day` (or vice versa) would get
+  // a false label from code matching. Instant/Lalamove never get it — they run
+  // 24/7. "Besok pagi" vs "Senin pagi" comes from pickupIsTomorrow (server
+  // day-math incl. the Sat skip) — no client date math.
+  const cutoffDisclosure = (rate: NormalizedRate): string | null => {
+    if (!cutoff || !cutoff.pastCutoff) return null;
+    const courier = (rate.raw?.courier_code ?? rate.carrier)?.toLowerCase();
+    if (courier !== "grab" && courier !== "gojek") return null;
+    if (classifyServiceClass(rate.serviceType) !== "same_day") return null;
+    const hh = String(cutoff.morningPickupHour).padStart(2, "0");
+    const mm = String(cutoff.morningPickupMinute).padStart(2, "0");
+    return `${cutoff.pickupIsTomorrow ? "Besok pagi" : "Senin pagi"} (${hh}:${mm})`;
+  };
+
   // Badge targets (#160): Termurah = global cheapest, Tercepat = lowest ETA
   // floor. One badge per card MAX (F4/Von Restorff): when both land on the
   // same card, Tercepat wins — speed is the rarer information.
@@ -111,6 +141,14 @@ export default function ShippingSelector({
         <span className="w-5 h-5 rounded-full bg-primary/20 border border-primary/30 text-primary text-[10px] font-bold flex items-center justify-center shrink-0">3</span>
         <h2 className="text-primary font-semibold tracking-widest uppercase text-xs">Opsi Pengiriman</h2>
       </div>
+
+      {/* #248 req 8: restricted-cart banner (copy + times from the page's
+          delivery-window endpoint state; server fields only). */}
+      {windowBanner && (
+        <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs text-amber-300">
+          {windowBanner}
+        </div>
+      )}
 
       {/* Loading announcement for screen readers (#157). Fires once per quote
           — fetch resolves atomically, so no per-card churn (#160 F3). */}
@@ -175,7 +213,8 @@ export default function ShippingSelector({
                 {visible.map((rate) => {
                   const selected = selectedShipping?.code === rate.code;
                   const inputId = `shipping-rate-${rate.code}`;
-                  const eta = formatEta(rate.eta);
+                  const disclosure = cutoffDisclosure(rate);
+                  const eta = disclosure ? null : formatEta(rate.eta);
                   const badge =
                     rate.code === fastestCode
                       ? "Tercepat"
@@ -216,7 +255,11 @@ export default function ShippingSelector({
                           </span>
                         </span>
                         <span className="text-xs text-secondary">
-                          {eta ? `Tiba ${eta}` : "Estimasi tiba tidak tersedia"}
+                          {disclosure
+                            ? `Tiba ${disclosure}`
+                            : eta
+                              ? `Tiba ${eta}`
+                              : "Estimasi tiba tidak tersedia"}
                           {badge ? (
                             <span className="ml-2 text-[10px] font-bold uppercase tracking-wider text-primary/70">
                               {badge}

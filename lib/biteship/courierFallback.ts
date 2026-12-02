@@ -34,6 +34,13 @@ import {
   CHECKOUT_COURIERS_POSTAL,
 } from '@/lib/checkout/shippingQuote';
 import { classifyRateGroup } from '@/lib/shipping/labels';
+import {
+  allowedClassesForCart,
+  classifyServiceClass,
+  type DeliveryWindow,
+} from '@/lib/shipping/deliveryWindow';
+import { wibNow, isTimePastCutoff } from './scheduledDelivery';
+import { getOrderDeliveryWindow } from './orderWindow';
 import type { BiteshipPricing } from '@/lib/types/shipping';
 
 export type FallbackTier = 1 | 2 | 3;
@@ -65,7 +72,10 @@ export type SelectedPair = {
  */
 export function rankFallbackCandidates(
   pricing: BiteshipPricing[],
-  selected: SelectedPair
+  selected: SelectedPair,
+  // #248: the order's delivery window (default standard = today's behavior,
+  // keeping all existing call sites/tests unchanged).
+  window: DeliveryWindow = "standard"
 ): RankedCandidate[] {
   const candidates = pricing
     .filter(
@@ -75,10 +85,19 @@ export function rankFallbackCandidates(
     .map((rate) => {
       const sameCourier = rate.courier_code === selected.courierCode;
       const instan = classifyRateGroup({ serviceType: rate.service_type }) === 'instan';
+      // #248: a rate outside the window's allowed class set (e.g. a same_day
+      // fleet for an `instant`-window perishable) is an SLA violation, not an
+      // upgrade — demote to tier 3: human clearance only, NEVER in
+      // autoApplicableCandidates. Absent/unknown service_type -> regular ->
+      // disallowed for restricted windows (fail-closed).
+      const outsideWindow = !allowedClassesForCart(
+        window,
+        isTimePastCutoff(wibNow().getHours(), wibNow().getMinutes())
+      ).includes(classifyServiceClass(rate.service_type));
       // Tier 1 = same courier AND same SLA group (silent swap). A
       // same-courier regular service is an SLA downgrade like any other
       // reguler rate — tier 3, human clearance, never silent (A2/A3).
-      const tier: FallbackTier = instan ? (sameCourier ? 1 : 2) : 3;
+      const tier: FallbackTier = instan && !outsideWindow ? (sameCourier ? 1 : 2) : 3;
       return { rate, tier, withinBudget: rate.price <= selected.budget };
     });
 
@@ -256,11 +275,29 @@ export async function attemptCourierFallback(orderId: string): Promise<FallbackO
   }
 
   const budget = order.shipping_cost ?? 0;
-  const ranked = rankFallbackCandidates(pricing, {
-    courierCode: order.shipping_courier,
-    serviceCode: order.shipping_service,
-    budget,
-  });
+  // #248 req 7: honor the order's window (shared resolver, NOT the local
+  // items select above — it lacks variant_id). Fail-loud: a resolver throw
+  // here propagates to the caller's alert path, never ranks unlimited.
+  let orderWindow: DeliveryWindow;
+  try {
+    orderWindow = await getOrderDeliveryWindow(orderId);
+  } catch (err) {
+    return {
+      kind: 'no_candidates',
+      tried: [],
+      ranked: [],
+      reason: `window resolver failed: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+  const ranked = rankFallbackCandidates(
+    pricing,
+    {
+      courierCode: order.shipping_courier,
+      serviceCode: order.shipping_service,
+      budget,
+    },
+    orderWindow
+  );
   const auto = autoApplicableCandidates(ranked).slice(0, MAX_FALLBACK_ATTEMPTS);
 
   if (auto.length === 0) {

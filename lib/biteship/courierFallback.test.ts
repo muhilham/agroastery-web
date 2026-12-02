@@ -420,4 +420,45 @@ describe('attemptCourierFallback (#200: re-quote, pick, book, notify)', () => {
     expect(typeof params.originLatitude).toBe('number');
     expect(params.destinationLatitude).toBe(-6.26);
   });
+
+  // ---- #248 req 7: window-aware tier demotion ----
+  it("#248: instant-window order demotes same_day candidates to tier 3 (never auto-applicable)", () => {
+    // failed pair is grab/same_day; candidates EXCLUDE it (same-courier
+    // instan survivors, cross-courier instan, an unknown-type row)
+    const candidates = [
+      rate('gojek', 'instant', 14000, 'instant'),  // tier 2: instan, allowed
+      rate('grab', 'instant', 16000, 'INSTANT'),   // tier 1: same courier, spelling variant
+      rate('lalamove', 'car', 13000, 'same_day'),  // same_day class outside instant window -> tier 3
+      rate('jne', 'reg', 12500, undefined),        // absent type -> regular -> tier 3 (fail-closed)
+    ];
+    const ranked = rankFallbackCandidates(candidates as never, {
+      courierCode: 'grab',
+      serviceCode: 'same_day',
+      budget: 20000,
+    }, 'instant');
+    const byPair = new Map(ranked.map((c) => [`${c.rate.courier_code}/${c.rate.courier_service_code}`, c]));
+    expect(byPair.get('grab/instant')!.tier).toBe(1);
+    expect(byPair.get('gojek/instant')!.tier).toBe(2);
+    expect(byPair.get('lalamove/car')!.tier).toBe(3); // would be tier 2 under standard
+    expect(byPair.get('jne/reg')!.tier).toBe(3);
+    const auto = autoApplicableCandidates(ranked).map((c) => `${c.rate.courier_code}/${c.rate.courier_service_code}`);
+    expect(auto.sort()).toEqual(['gojek/instant', 'grab/instant']);
+  });
+
+  it("#248: absent service_type fails closed for restricted windows, unchanged for standard default", () => {
+    const candidates = [rate('gojek', 'sameday', 12000, undefined)];
+    const restricted = rankFallbackCandidates(candidates as never, {
+      courierCode: 'grab', serviceCode: 'instant', budget: 20000,
+    }, 'same_day');
+    expect(restricted[0].tier).toBe(3); // unknown -> regular -> demoted
+    const standard = rankFallbackCandidates(candidates as never, {
+      courierCode: 'grab', serviceCode: 'instant', budget: 20000,
+    });
+    expect(standard[0].tier).toBe(3); // regular vs selected instant pair: pre-existing tier 3
+    // same_day-typed rate under standard window: tier 2 exactly as today
+    const stdTyped = rankFallbackCandidates([rate('gojek', 'sameday', 12000, 'same_day')] as never, {
+      courierCode: 'grab', serviceCode: 'instant', budget: 20000,
+    });
+    expect(stdTyped[0].tier).toBe(2);
+  });
 });

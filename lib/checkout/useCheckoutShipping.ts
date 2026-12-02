@@ -6,6 +6,8 @@ import { z } from "zod";
 import { useDebounce } from "@/lib/hooks/useDebounce";
 import { useShippingCalculator } from "@/lib/hooks/useShippingCalculator";
 import { buildQuoteItems, CHECKOUT_COURIERS_POSTAL, CHECKOUT_COURIERS_GEO } from "@/lib/checkout/shippingQuote";
+import { filterRatesByWindow, DELIVERY_WINDOW_GEO_COPY } from "@/lib/shipping/deliveryWindow";
+import type { DeliveryWindow } from "@/lib/shipping/deliveryWindow";
 import type { CartItem } from "@/lib/stores/cart";
 import type { Address } from "@/lib/hooks/useAddresses";
 import type { TForm } from "@/app/(root)/checkout/checkoutSchemas";
@@ -45,8 +47,26 @@ export function useCheckoutShipping(options: {
   quoteGateOpen: boolean;
   /** Live form values for the post-drift refresh (form.getValues). */
   getValues: () => Pick<TForm, "postalCode" | "lat" | "lng">;
+  /** #248: cart delivery-window state from useDeliveryWindow. null (endpoint
+   * down / not loaded) => filtering is a no-op; /api/checkout stays the gate.
+   * Must be identity-stable (useMemo'd) — consumers guard on reference. */
+  windowState?: { window: DeliveryWindow; pastCutoff: boolean } | null;
+  /** #248 req 3: page wires () => setShowMap(true) — showMap is page state;
+   * the hook has no handle on it. */
+  onRequireMap?: () => void;
+  /** #248 req 2: page wires useDeliveryWindow().retryOnce; the 400 mappings
+   * call it before refreshAfterDrift when windowState was null. */
+  onWindowRetry?: () => void;
 }) {
-  const { control, cartItems, quoteGateOpen, getValues } = options;
+  const {
+    control,
+    cartItems,
+    quoteGateOpen,
+    getValues,
+    windowState = null,
+    onRequireMap,
+    onWindowRetry,
+  } = options;
 
   const {
     shippingRates,
@@ -57,6 +77,7 @@ export function useCheckoutShipping(options: {
     setSelectedShipping,
     calculateShipping,
     resetShipping,
+    setShippingError,
   } = useShippingCalculator();
 
   const watchedPostalCode = useWatch({ control, name: "postalCode" });
@@ -80,8 +101,24 @@ export function useCheckoutShipping(options: {
     [cartItems]
   );
 
+  // #248 req 3: restricted carts cannot buy from a postal-only destination —
+  // CHECKOUT_COURIERS_POSTAL never includes the geo couriers, so the filtered
+  // list would be empty with the wrong message. Skip the quote and drive the
+  // pin UI open instead (canonical order: reset → error copy → map). The
+  // skip lives HERE, not in the watch effect, so every re-entry (typing,
+  // saved-address postal, drift re-quote) honors it.
+  const restrictedNoGeo = Boolean(windowState && windowState.window !== "standard");
+  const WINDOW_UNREACHABLE_COPY =
+    "produk ini hanya bisa dikirim Instan; alamat di luar jangkauan";
+
   const handleCalculateShippingByPostal = useCallback(async (postalCode: string) => {
     if (cartItems.length === 0) return;
+    if (restrictedNoGeo) {
+      resetShipping(); // stale geo rates would suppress the amber panel (:443 gate)
+      setShippingError(DELIVERY_WINDOW_GEO_COPY);
+      onRequireMap?.(); // the "Coba tandai lokasi di peta" affordance must be live
+      return;
+    }
     try {
       await calculateShipping({
         originPostalCode: process.env.NEXT_PUBLIC_ORIGIN_POSTAL_CODE || "12440",
@@ -92,11 +129,14 @@ export function useCheckoutShipping(options: {
     } catch {
       // error already surfaced via shippingError state
     }
-  }, [cartItems, quoteItems, calculateShipping]);
+  }, [cartItems, quoteItems, calculateShipping, restrictedNoGeo, resetShipping, setShippingError, onRequireMap]);
 
   const handleCalculateShippingByGeo = useCallback(async (lat: number, lng: number) => {
     if (cartItems.length === 0) return;
     try {
+      // #248: geo quotes keep requesting CHECKOUT_COURIERS_GEO unchanged —
+      // restricted carts narrow via ROW FILTERING (below), never via the
+      // requested courier list.
       await calculateShipping({
         originPostalCode: process.env.NEXT_PUBLIC_ORIGIN_POSTAL_CODE || "12440",
         destinationLatitude: lat,
@@ -108,6 +148,32 @@ export function useCheckoutShipping(options: {
       // error already surfaced via shippingError state
     }
   }, [cartItems, quoteItems, calculateShipping]);
+
+  // #248 req 2 — SINGLE CHOKE POINT: every quote-set path (postal, geo,
+  // requoteDestination, refreshAfterDrift via requoteDestination, quoteForAddress
+  // via the two handlers) funnels through useShippingCalculator's state, and
+  // the hook's RETURNED rates below are window-filtered, so no path bypasses
+  // the filter. windowState null (down/not loaded) => no-op (standard render;
+  // /api/checkout stays the hard gate).
+  const visibleRates = useMemo(
+    () => filterRatesByWindow(shippingRates, windowState),
+    [shippingRates, windowState]
+  );
+
+  // Post-filter emptiness (raw non-empty, filtered empty — e.g. pinned address
+  // with only regular couriers): run the void recipe so rates and a phantom
+  // selection can never sit between the selector gate (:430) and the amber
+  // panel gate (:443). Partial drops (selected row filtered out, list
+  // non-empty) are handled by ShippingSelector's existing selection-sync
+  // effect (:70-83).
+  useEffect(() => {
+    if (isLoadingShipping) return;
+    if (shippingRates.length > 0 && visibleRates.length === 0 && windowState) {
+      resetShipping();
+      setShippingError(WINDOW_UNREACHABLE_COPY);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visibleRates.length, shippingRates.length, !!windowState, isLoadingShipping]);
 
   // Postal path: quote when a valid 5-digit code settles; reset when invalid.
   // quoteItems in deps re-quotes live when cart contents change (#139).
@@ -183,14 +249,21 @@ export function useCheckoutShipping(options: {
    */
   const refreshAfterDrift = useCallback(() => {
     setSelectedShipping(null);
+    // #248: when the window endpoint was down (windowState null), give the
+    // req-1 fetch one bounded retry before the drift re-quote, so a transient
+    // blip doesn't leave the re-quoted list unfiltered for restricted carts.
+    if (!windowState) onWindowRetry?.();
     return requoteDestination();
-  }, [setSelectedShipping, requoteDestination]);
+  }, [setSelectedShipping, requoteDestination, windowState, onWindowRetry]);
 
   return {
-    shippingRates,
+    // #248: WINDOW-FILTERED rates, not the calculator's raw list — the page's
+    // selector gate, amber panel gate and totals all read through here.
+    shippingRates: visibleRates,
     location,
     isLoadingShipping,
     shippingError,
+    setShippingError,
     selectedShipping,
     setSelectedShipping,
     resetShipping,
