@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.40.0](https://github.com/muhilham/agroastery-web/compare/v0.39.0...v0.40.0) (2026-12-12)
+
+
+### Features
+
+* **checkout:** RTD checkout deferral + product shipping subsidy (closes [#251](https://github.com/muhilham/agroastery-web/issues/251)) ([#252](https://github.com/muhilham/agroastery-web/issues/252)) ([579146a](https://github.com/muhilham/agroastery-web/commit/579146a9801e9906ddfca16eeaaca2334a35bce2))
+
 ## [0.39.0](https://github.com/muhilham/agroastery-web/compare/v0.38.5...v0.39.0) (2026-12-02)
 
 
