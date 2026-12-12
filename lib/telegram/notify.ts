@@ -16,6 +16,9 @@ type OrderNotificationParams = {
   shippingAddress: { address_line: string; postal_code?: string | null };
   shippingCourier?: string | null;
   shippingService?: string | null;
+  /** Issue #251: deferred promise text — rendered as its own line when
+   * present so ops can tell a deferred 03:00 order from a live one. */
+  shippingEtd?: string | null;
 };
 
 /**
@@ -161,6 +164,7 @@ export async function sendOrderNotification(params: OrderNotificationParams): Pr
     ``,
     `*Subtotal:* ${formatIdr(params.subtotal)}`,
     `*Ongkir:* ${formatIdr(params.shippingCost)}`,
+    params.shippingEtd ? `*Estimasi:* ${params.shippingEtd}` : null,
     `*Total:* *${formatIdr(params.total)}*`,
   ]
     .filter((line) => line !== null)

@@ -2,11 +2,16 @@ import { describe, it, expect } from "vitest";
 import { planSubmitGate } from "./submitGate";
 
 /**
- * #248 req 4: the canonical plan for each server gate code. The page applies
- * this plan in the mandated ORDER (resetShipping -> setShippingError ->
- * destination/map flags -> submitError); the pure seam locks copy + flags +
+ * #248 req 4 (+ #251): the canonical plan for each server gate code. The page
+ * applies this plan in the mandated ORDER (resetShipping -> setShippingError
+ * -> destination/map flags -> submitError); the pure seam locks copy + flags +
  * refresh semantics without driving a full form submit (page-level render
  * coverage lives in app/(root)/checkout/__tests__/checkout-window-gates).
+ *
+ * Issue #251: the CUTOFF_PASSED variant is DELETED — the checkout accepts a
+ * same_day selection outside dispatch hours (200, delivery_deferred=true), so
+ * nothing emits that code and the type-level removal is the pin (a re-added
+ * dead variant would fail tsc here).
  */
 describe("planSubmitGate", () => {
   it("GEO_REQUIRED: geo copy in both slots, no-dest + map open, no requote", () => {
@@ -26,24 +31,12 @@ describe("planSubmitGate", () => {
     expect(plan.requote).toBe(true);
   });
 
-  it("CUTOFF_PASSED: terminal banner time from server fields, not a literal", () => {
-    const plan = planSubmitGate("CUTOFF_PASSED", {
-      cutoff: { hour: 16, minute: 30 },
-      serverError: null,
-    });
-    expect(plan.submitError).toBe(
-      "Batas order same-day 16:30 WIB sudah lewat untuk produk ini \u2014 pilih kurir Instan atau Ambil Sendiri"
-    );
-    expect(plan.shippingError).toBeNull();
-    expect(plan.requote).toBe(true); // refreshed window may expose Instan rows
-  });
-
-  it("CUTOFF_PASSED without window info: server message, then generic fallback", () => {
-    expect(
-      planSubmitGate("CUTOFF_PASSED", { cutoff: null, serverError: "Batas lewat (server)" }).submitError
-    ).toBe("Batas lewat (server)");
-    expect(
-      planSubmitGate("CUTOFF_PASSED", { cutoff: null, serverError: null }).submitError
-    ).toMatch(/Batas order same-day/);
+  it("#251: only two gate codes remain — CUTOFF_PASSED no longer exists", () => {
+    // Type-level pin: SubmitGateCode is exactly the two surviving codes.
+    const codes: Array<Parameters<typeof planSubmitGate>[0]> = [
+      "GEO_REQUIRED",
+      "COURIER_NOT_ALLOWED",
+    ];
+    expect(codes).toHaveLength(2);
   });
 });

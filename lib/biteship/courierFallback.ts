@@ -39,8 +39,9 @@ import {
   classifyServiceClass,
   type DeliveryWindow,
 } from '@/lib/shipping/deliveryWindow';
-import { wibNow, isTimePastCutoff } from './scheduledDelivery';
+import { wibNow } from './scheduledDelivery';
 import { getOrderDeliveryWindow } from './orderWindow';
+import { getShopSettings, instantAllowedNow } from '@/lib/shop/settings';
 import type { BiteshipPricing } from '@/lib/types/shipping';
 
 export type FallbackTier = 1 | 2 | 3;
@@ -75,8 +76,16 @@ export function rankFallbackCandidates(
   selected: SelectedPair,
   // #248: the order's delivery window (default standard = today's behavior,
   // keeping all existing call sites/tests unchanged).
-  window: DeliveryWindow = "standard"
+  window: DeliveryWindow = "standard",
+  // Issue #251: `instantAllowed` feeds the #251 class law via
+  // allowedClassesForCart (only `instant` filters out when staff are absent —
+  // `same_day` is never removed); `deferred` restricts re-quote candidates to
+  // the same_day class ONLY (a deferred order books scheduled — an instant
+  // candidate can never serve it). Defaults preserve the old behavior for
+  // existing tests; the live caller always passes both.
+  opts: { instantAllowed?: boolean; deferred?: boolean } = {}
 ): RankedCandidate[] {
+  const instantAllowed = opts.instantAllowed ?? true;
   const candidates = pricing
     .filter(
       (p) =>
@@ -85,15 +94,18 @@ export function rankFallbackCandidates(
     .map((rate) => {
       const sameCourier = rate.courier_code === selected.courierCode;
       const instan = classifyRateGroup({ serviceType: rate.service_type }) === 'instan';
-      // #248: a rate outside the window's allowed class set (e.g. a same_day
-      // fleet for an `instant`-window perishable) is an SLA violation, not an
-      // upgrade — demote to tier 3: human clearance only, NEVER in
-      // autoApplicableCandidates. Absent/unknown service_type -> regular ->
-      // disallowed for restricted windows (fail-closed).
-      const outsideWindow = !allowedClassesForCart(
-        window,
-        isTimePastCutoff(wibNow().getHours(), wibNow().getMinutes())
-      ).includes(classifyServiceClass(rate.service_type));
+      // #248/#251: a rate outside the window's allowed class set (e.g. a
+      // same_day fleet for an `instant`-window perishable) is an SLA
+      // violation, not an upgrade — demote to tier 3: human clearance only,
+      // NEVER in autoApplicableCandidates. Absent/unknown service_type ->
+      // regular -> disallowed for restricted windows (fail-closed).
+      // #251 deferred tier: a deferred order re-quotes on the same_day class
+      // only — instant rates are not a scheduling-capable candidate for it.
+      const outsideWindow = opts.deferred
+        ? classifyServiceClass(rate.service_type) !== 'same_day'
+        : !allowedClassesForCart(window, instantAllowed).includes(
+            classifyServiceClass(rate.service_type)
+          );
       // Tier 1 = same courier AND same SLA group (silent swap). A
       // same-courier regular service is an SLA downgrade like any other
       // reguler rate — tier 3, human clearance, never silent (A2/A3).
@@ -162,6 +174,10 @@ type FallbackOrderRow = {
   shipping_service: string | null;
   shipping_cost: number | null;
   shipping_etd: string | null;
+  // Issue #251: subsidy re-adds the GROSS budget; the flag restricts
+  // re-quote ranking to the same_day class.
+  shipping_subsidy_applied: number | null;
+  delivery_deferred: boolean | null;
   shipping_address: {
     recipient_name?: string;
     phone?: string;
@@ -189,7 +205,7 @@ export async function attemptCourierFallback(orderId: string): Promise<FallbackO
   const { data: order, error: orderError } = await supabase
     .from('ecom_orders')
     .select(
-      'id, order_number, customer_name, customer_phone, payment_status, shipping_courier, shipping_service, shipping_cost, shipping_etd, shipping_address'
+      'id, order_number, customer_name, customer_phone, payment_status, shipping_courier, shipping_service, shipping_cost, shipping_etd, shipping_subsidy_applied, delivery_deferred, shipping_address'
     )
     .eq('id', orderId)
     .maybeSingle<FallbackOrderRow>();
@@ -274,7 +290,12 @@ export async function attemptCourierFallback(orderId: string): Promise<FallbackO
     };
   }
 
-  const budget = order.shipping_cost ?? 0;
+  // Issue #251: budget is GROSS again — the customer paid net, but a
+  // fully-subsidized cart has shipping_cost 0 and would otherwise budget
+  // every RTD fallback into the human-alert path. The applied subsidy is
+  // what the merchant already committed to discount, so the repricing budget
+  // is net + applied = the original gross rate.
+  const budget = (order.shipping_cost ?? 0) + (order.shipping_subsidy_applied ?? 0);
   // #248 req 7: honor the order's window (shared resolver, NOT the local
   // items select above — it lacks variant_id). Fail-loud: a resolver throw
   // here propagates to the caller's alert path, never ranks unlimited.
@@ -289,6 +310,8 @@ export async function attemptCourierFallback(orderId: string): Promise<FallbackO
       reason: `window resolver failed: ${err instanceof Error ? err.message : String(err)}`,
     };
   }
+  // Issue #251: staffed-hours state for the class law + the deferred tier.
+  const settings = await getShopSettings();
   const ranked = rankFallbackCandidates(
     pricing,
     {
@@ -296,7 +319,11 @@ export async function attemptCourierFallback(orderId: string): Promise<FallbackO
       serviceCode: order.shipping_service,
       budget,
     },
-    orderWindow
+    orderWindow,
+    {
+      instantAllowed: instantAllowedNow(settings, wibNow()),
+      deferred: Boolean(order.delivery_deferred),
+    }
   );
   const auto = autoApplicableCandidates(ranked).slice(0, MAX_FALLBACK_ATTEMPTS);
 

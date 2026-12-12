@@ -37,6 +37,14 @@ export interface DeliveryWindowInfo {
   morningPickupMinute: number;
   morningPickupDate: string; // YYYY-MM-DD
   pickupIsTomorrow: boolean;
+  // Issue #251: staffed-hours + deferral state (all server-computed).
+  instantAllowed: boolean;
+  /** Row-level deferred: same_day-window cart outside dispatch hours. */
+  deferred: boolean;
+  /** Server-computed promise text for deferred rows. */
+  promiseText: string;
+  /** Pre-cap subsidy max across the cart's products (IDR). */
+  orderSubsidy: number;
 }
 
 const MAX_CART_VARIANTS = 100;
@@ -80,7 +88,15 @@ export function useDeliveryWindow(cartItems: CartItem[]) {
           typeof json !== "object" ||
           !VALID_WINDOWS.has(json.window) ||
           typeof json.cutoffAt !== "string" ||
-          typeof json.pastCutoff !== "boolean"
+          typeof json.pastCutoff !== "boolean" ||
+          // Issue #251: the four new fields are part of the contract — a
+          // response missing any of them is a stale/mismatched server, not a
+          // state to render (undefined deferred would suppress badges, an
+          // undefined orderSubsidy would silently zero the totals line).
+          typeof json.instantAllowed !== "boolean" ||
+          typeof json.deferred !== "boolean" ||
+          typeof json.promiseText !== "string" ||
+          typeof json.orderSubsidy !== "number"
         ) {
           throw new Error("malformed delivery-window payload");
         }
@@ -116,11 +132,21 @@ export function useDeliveryWindow(cartItems: CartItem[]) {
     setNonce((n) => n + 1);
   }, []);
 
-  // Identity-stable pair for the quote filter (memoized on the primitives).
+  // Identity-stable state for the quote filter + badge copy (memoized on the
+  // primitives — issue #251: gains instantAllowed (the filter law) plus
+  // deferred/promiseText (ShippingSelector badge copy) fed by the response).
   const windowState = useMemo(
     () =>
-      info ? { window: info.window, pastCutoff: info.pastCutoff } : null,
-    [info?.window, info?.pastCutoff]
+      info
+        ? {
+            window: info.window,
+            pastCutoff: info.pastCutoff,
+            instantAllowed: info.instantAllowed,
+            deferred: info.deferred,
+            promiseText: info.promiseText,
+          }
+        : null,
+    [info?.window, info?.pastCutoff, info?.instantAllowed, info?.deferred, info?.promiseText]
   );
 
   return {

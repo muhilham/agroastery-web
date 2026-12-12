@@ -47,10 +47,18 @@ export function useCheckoutShipping(options: {
   quoteGateOpen: boolean;
   /** Live form values for the post-drift refresh (form.getValues). */
   getValues: () => Pick<TForm, "postalCode" | "lat" | "lng">;
-  /** #248: cart delivery-window state from useDeliveryWindow. null (endpoint
-   * down / not loaded) => filtering is a no-op; /api/checkout stays the gate.
-   * Must be identity-stable (useMemo'd) — consumers guard on reference. */
-  windowState?: { window: DeliveryWindow; pastCutoff: boolean } | null;
+  /** #248 + #251: cart delivery-window state from useDeliveryWindow. null
+   * (endpoint down / not loaded) => filtering is a no-op; /api/checkout stays
+   * the gate. Filter keys on `instantAllowed` (#251 class law); the rest of
+   * the fields feed badge copy downstream. Must be identity-stable
+   * (useMemo'd) — consumers guard on reference. */
+  windowState?: {
+    window: DeliveryWindow;
+    pastCutoff: boolean;
+    instantAllowed: boolean;
+    deferred?: boolean;
+    promiseText?: string;
+  } | null;
   /** #248 req 3: page wires () => setShowMap(true) — showMap is page state;
    * the hook has no handle on it. */
   onRequireMap?: () => void;

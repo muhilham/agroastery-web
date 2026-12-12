@@ -25,6 +25,9 @@ export const CheckoutSchema = z
     shippingCourier: z.string().optional(),
     shippingService: z.string().optional(),
     shippingCost: z.number().int().nonnegative().default(0),
+    // Issue #251: the client's own applied-subsidy echo — ADVISORY ONLY (the
+    // server recomputes the discount from db products; this is never trusted).
+    subsidyApplied: z.number().int().nonnegative().optional(),
     shippingEtd: z.string().optional(),
     fulfillmentMethod: z.enum(["delivery", "pickup"]).default("delivery"),
     notes: z.string().max(500).optional(),

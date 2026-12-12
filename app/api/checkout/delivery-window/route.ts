@@ -11,6 +11,13 @@ import {
   isTimePastCutoff,
   calculateNextMorningPickup,
 } from "@/lib/biteship/scheduledDelivery";
+import {
+  getShopSettings,
+  dispatchNowEligible,
+  instantAllowedNow,
+  promiseText,
+} from "@/lib/shop/settings";
+import { orderSubsidyMax } from "@/lib/shipping/subsidy";
 
 export const dynamic = "force-dynamic";
 
@@ -78,7 +85,7 @@ export async function POST(req: NextRequest) {
 
     const { data: products, error: productsError } = await admin
       .from("products")
-      .select("id, delivery_window")
+      .select("id, delivery_window, shipping_subsidy")
       .in("id", productIds);
     if (productsError || !products) {
       return NextResponse.json({ error: "Gagal memuat produk", code: "DB_ERROR" }, { status: 500 });
@@ -96,6 +103,18 @@ export async function POST(req: NextRequest) {
     const cutoffMinute = Number(process.env.SAMEDAY_CUTOFF_MINUTE ?? 0);
     const pastCutoff = isTimePastCutoff(nowWib.getHours(), nowWib.getMinutes());
 
+    // Issue #251: staffed-hours predicates from shop_settings (one fallback
+    // ladder inside getShopSettings — read error/malformed → shipped defaults).
+    const settings = await getShopSettings();
+    const instantAllowed = instantAllowedNow(settings, nowWib);
+    const dispatchNow = dispatchNowEligible(settings, nowWib, pastCutoff);
+    // Row-level deferred: a restricted cart outside dispatch hours keeps its
+    // same_day rows visible badged deferred (order accepted + scheduled, never
+    // blocked). Only a `same_day`-window cart defers — an `instant`-window
+    // cart outside staffed hours is the disclosed 400 edge, and a standard
+    // cart keeps today's past-cutoff disclosure.
+    const deferred = window === "same_day" && !dispatchNow;
+
     // Absolute UTC instant of the next WIB cutoff: Date.UTC on the wall-clock
     // fields minus the WIB offset (+7, no DST) — TZ-independent (a UTC host
     // would otherwise shift it by 7h). When already past, the NEXT day's
@@ -112,13 +131,17 @@ export async function POST(req: NextRequest) {
     const MS_PER_DAY = 24 * 60 * 60 * 1000;
     const cutoffAt = new Date(pastCutoff ? cutoffUtcMs + MS_PER_DAY : cutoffUtcMs).toISOString();
 
-    const morningHour = Number(process.env.MORNING_PICKUP_HOUR ?? 8);
-    const morningMinute = Number(process.env.MORNING_PICKUP_MINUTE ?? 0);
-    // Same day-math the draft path schedules with (Sat +2 weekend skip baked
-    // in), so pickupIsTomorrow never needs client date math.
+    // Morning-pickup day-math from shop_settings (open_hour, working days) —
+    // the retired MORNING_PICKUP_* env is gone (issue #251 NEW 2). Same
+    // day-math the draft path schedules with (k≥1 working-day loop), so
+    // pickupIsTomorrow never needs client date math.
+    const morningHour = settings.openHour;
+    const morningMinute = settings.openMinute;
     const { dateStr: morningPickupDate } = calculateNextMorningPickup(
       nowWib,
-      nowWib.getDay()
+      settings.workingDaysIso,
+      settings.openHour,
+      settings.openMinute
     );
     const tomorrowStr = (() => {
       const t = new Date(nowWib.getTime() + MS_PER_DAY);
@@ -126,6 +149,12 @@ export async function POST(req: NextRequest) {
       return `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}`;
     })();
     const pickupIsTomorrow = morningPickupDate === tomorrowStr;
+
+    // Pre-cap subsidy max (the route cannot see ongkir — the cap happens at
+    // the totals line client-side and authoritatively at checkout).
+    const orderSubsidy = orderSubsidyMax(
+      (products ?? []).map((p) => ({ shipping_subsidy: p.shipping_subsidy as number | null }))
+    );
 
     return NextResponse.json(
       {
@@ -138,6 +167,10 @@ export async function POST(req: NextRequest) {
         morningPickupMinute: morningMinute,
         morningPickupDate,
         pickupIsTomorrow,
+        instantAllowed,
+        deferred,
+        promiseText: promiseText(settings, { dateStr: morningPickupDate, timeStr: `${String(morningHour).padStart(2, "0")}:${String(morningMinute).padStart(2, "0")}` }, nowWib),
+        orderSubsidy,
       },
       { headers: { "Cache-Control": "no-store" } }
     );

@@ -52,6 +52,7 @@ vi.mock("@/lib/supabase/client", () => ({
 }));
 
 import CheckoutPageContent from "../checkout-page-content";
+import { numberToIdr } from "@/lib/numberToIdr";
 
 const DELIVERY_WINDOW_GEO_COPY_EXPECT = "Produk ini hanya bisa dikirim Instan/Same-day — tandai lokasi di peta untuk menghitung ongkir, atau pilih Ambil Sendiri.";
 
@@ -92,6 +93,12 @@ function windowPayload(over: Record<string, unknown> = {}) {
     morningPickupMinute: 0,
     morningPickupDate: "2026-09-01",
     pickupIsTomorrow: true,
+    // issue #251: the four new required contract fields — every 200 response
+    // must carry them or the hook rejects the payload as endpoint-down.
+    instantAllowed: true,
+    deferred: false,
+    promiseText: "",
+    orderSubsidy: 0,
     ...over,
   });
 }
@@ -227,24 +234,76 @@ describe("#248 page-level submit-gate mapping", () => {
     await waitFor(() => expect(pay).toBeDisabled());
   });
 
-  it("CUTOFF_PASSED 400: terminal banner from server cutoff fields (16:00), not a re-select dead end", async () => {
-    routeFetch({ status: 400, body: { error: "x", code: "CUTOFF_PASSED" } });
+  it("#251: deferred same_day submit past cutoff returns 200 -> order proceeds (no terminal banner)", async () => {
+    // CUTOFF_PASSED is DELETED in #251: a same_day selection outside dispatch
+    // hours is accepted 200 with delivery_deferred=true — temporal state
+    // never 400s. The deferred selection flows through the promise-text
+    // badge (pinned above) and the submit succeeds.
+    let checkoutCalls = 0;
+    mockFetch.mockImplementation(async (url: string) => {
+      if (String(url).includes("/api/checkout/delivery-window"))
+        return windowPayload({
+          pastCutoff: true,
+          deferred: true,
+          promiseText: "Dikirim besok pagi, tiba ±9–12",
+        });
+      if (String(url).includes("/api/shipping/rates")) return ratesPayload();
+      if (String(url).includes("/api/checkout")) {
+        checkoutCalls += 1;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ orderId: "o-1", orderNumber: "ORD-1", total: 118000 }),
+        };
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    });
     render(<CheckoutPageContent />);
 
     fireEvent.click(await screen.findByRole("button", { name: /pilih lokasi di peta/i }));
     fireEvent.click(await screen.findByTestId("map-pin"));
     await settle();
-
     const pay = screen.getByRole("button", { name: /bayar sekarang/i });
     await waitFor(() => expect(pay).toBeEnabled());
     await fillBasics();
     fireEvent.click(pay);
 
-    expect(
-      await screen.findByText(/Batas order same-day 16:00 WIB sudah lewat/)
-    ).toBeInTheDocument();
-    // terminal banner, not the generic no-destination escape hatch
-    expect(screen.queryByText(/pilih ulang/i)).not.toBeInTheDocument();
+    // no gate banner of any kind fires; the order is persisted as pending
+    await waitFor(() => {
+      const saved = localStorage.getItem("agroastery_pending_order");
+      expect(saved).not.toBeNull();
+      expect(JSON.parse(saved as string).orderNumber).toBe("ORD-1");
+    });
+    expect(checkoutCalls).toBe(1);
+  });
+
+  it("#251: a dead CUTOFF_PASSED 400 code is INERT — raw server error banner, no gate plan, no requote", async () => {
+    // the page no longer maps CUTOFF_PASSED (deleted variant): nothing emits
+    // it, and if a stale server sends it anyway the mapping must not fire —
+    // the raw error shows and the selection/rates stay untouched.
+    mockFetch.mockImplementation(async (url: string) => {
+      if (String(url).includes("/api/checkout/delivery-window")) return windowPayload({ pastCutoff: true });
+      if (String(url).includes("/api/shipping/rates")) return ratesPayload();
+      if (String(url).includes("/api/checkout"))
+        return { ok: false, status: 400, json: async () => ({ error: "stale server says cutoff", code: "CUTOFF_PASSED" }) };
+      throw new Error(`unexpected fetch ${url}`);
+    });
+    render(<CheckoutPageContent />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /pilih lokasi di peta/i }));
+    fireEvent.click(await screen.findByTestId("map-pin"));
+    await settle();
+    const pay = screen.getByRole("button", { name: /bayar sekarang/i });
+    await waitFor(() => expect(pay).toBeEnabled());
+    await fillBasics();
+    fireEvent.click(pay);
+
+    // raw server error surfaces verbatim (no CUTOFF_PASSED banner rewrite)
+    expect(await screen.findByText("stale server says cutoff")).toBeInTheDocument();
+    // no requote fired (rates fetched exactly once), rates + selection intact
+    const rateCalls = mockFetch.mock.calls.filter(([u]) => String(u).includes("/api/shipping/rates")).length;
+    expect(rateCalls).toBe(1);
+    expect(screen.getByLabelText(/Grab Same Day/i)).toBeInTheDocument();
   });
 
   it("COURIER_NOT_ALLOWED + refreshAfterDrift()===false -> no-destination copy, voided selection, NO re-quote fetch", async () => {
@@ -305,11 +364,20 @@ describe("#248 page-level window wiring (checkout-page-content threading)", () =
     });
   }
 
-  it("windowState wiring (:117): past-cutoff same_day cart shows ONLY instant rows", async () => {
-    // kills dropping `windowState: deliveryWindow.windowState` — without it the
-    // hook filter no-ops and the raw 3-row list renders (grab Same Day + JNE).
+  it("windowState wiring (:117): past-cutoff deferred same_day cart keeps same_day rows (promise-text badge), drops regular", async () => {
+    // issue #251 re-pin: past cutoff a same_day-window cart NO LONGER drops
+    // the same_day row (the deferred vehicle — server accepts it with
+    // delivery_deferred=true); the row instead shows the server promise text
+    // via the cutoff prop's deferred/promiseText wiring, the instant row
+    // keeps its ETA, and the regular row still drops (window class law).
+    // Kills dropping `windowState`/`cutoff` threading or the deferred fields.
     mockFetch.mockImplementation(async (url: string) => {
-      if (String(url).includes("/api/checkout/delivery-window")) return windowPayload({ pastCutoff: true });
+      if (String(url).includes("/api/checkout/delivery-window"))
+        return windowPayload({
+          pastCutoff: true,
+          deferred: true,
+          promiseText: "Dikirim besok pagi, tiba ±9–12",
+        });
       if (String(url).includes("/api/shipping/rates")) return geoRates3();
       throw new Error(`unexpected fetch ${url}`);
     });
@@ -317,8 +385,15 @@ describe("#248 page-level window wiring (checkout-page-content threading)", () =
     fireEvent.click(await screen.findByRole("button", { name: /pilih lokasi di peta/i }));
     fireEvent.click(await screen.findByTestId("map-pin"));
     await settle();
-    expect(await screen.findByLabelText(/Grab Instan/i)).toBeInTheDocument();
-    expect(screen.queryByLabelText(/Grab Same Day/i)).toBeNull();
+    // same_day row survives past cutoff AND shows the promise text (not the
+    // old hardcoded "Besok pagi (08:00)" — deferred rows use server copy)
+    const same = await screen.findByLabelText(/Grab Same Day/i);
+    expect(same.closest("label")!.textContent).toContain("Tiba Dikirim besok pagi, tiba ±9–12");
+    expect(same.closest("label")!.textContent).not.toContain("Besok pagi");
+    // instant row: same-day-class gate means no disclosure, ETA stays
+    const inst = screen.getByLabelText(/Grab Instan/i);
+    expect(inst.closest("label")!.textContent).not.toContain("Dikirim");
+    // regular row: not in the same_day window's allowed set — dropped
     expect(screen.queryByLabelText(/JNE REG/i)).toBeNull();
   });
 
@@ -333,7 +408,7 @@ describe("#248 page-level window wiring (checkout-page-content threading)", () =
     await settle();
     expect(
       await screen.findByText(
-        /Item di keranjang ini harus tiba hari ini — pesan sebelum 16:00 WIB, setelah itu hanya kurir Instan\./i
+        /Item di keranjang ini harus tiba hari ini — pesan sebelum 16:00 WIB, setelah itu dijadwalkan pagi berikutnya\./i
       )
     ).toBeInTheDocument();
   });
@@ -410,5 +485,56 @@ describe("#248 page-level window wiring (checkout-page-content threading)", () =
     // drift refresh -> retryOnce -> exactly one more window fetch
     await waitFor(() => expect(windowCalls).toBe(2));
     expect(windowCalls).toBe(2);
+  });
+});
+
+// issue #251 §2: subsidy totals bar — the page pipes orderSubsidy from the
+// delivery-window fetch through the pure netShipping seam: Pengiriman shows
+// the NET (gross − applied), a Diskon ongkir line appears when applied > 0,
+// Total = cartTotal + net. Expected strings are built through numberToIdr
+// (never a literal NBSP string); the NBSP it emits is normalized to a plain
+// space because RTL's string matcher compares the matcher RAW against the
+// node text AFTER the default NBSP-collapsing normalization.
+describe("#251 §2 subsidy totals bar (orderSubsidy from the delivery-window fetch)", () => {
+  const idr = (n: number) => numberToIdr({ nominal: n }).replace(/\u00A0/g, " ");
+  it("applied subsidy: Diskon ongkir −applied, Pengiriman net, Total = cartTotal + net", async () => {
+    mockFetch.mockImplementation(async (url: string) => {
+      if (String(url).includes("/api/checkout/delivery-window"))
+        return windowPayload({ orderSubsidy: 10000 });
+      if (String(url).includes("/api/shipping/rates")) return ratesPayload();
+      throw new Error(`unexpected fetch ${url}`);
+    });
+    render(<CheckoutPageContent />);
+    fireEvent.click(await screen.findByRole("button", { name: /pilih lokasi di peta/i }));
+    fireEvent.click(await screen.findByTestId("map-pin"));
+    await settle();
+    // cheapest surviving row (Grab Same Day 18000) auto-selects:
+    // applied = min(10000, 18000) = 10000; net = 8000; total = 100000 + 8000
+    expect(screen.getByText("Diskon ongkir")).toBeInTheDocument();
+    expect(screen.getByText(`−${idr(10000)}`)).toBeInTheDocument();
+    expect(screen.getByText(idr(8000))).toBeInTheDocument(); // Pengiriman net
+    expect(screen.getByText(idr(108000))).toBeInTheDocument(); // Total
+  });
+
+  it("cap case: subsidy above gross shows the APPLIED (capped) amount, Pengiriman lands on Rp 0", async () => {
+    mockFetch.mockImplementation(async (url: string) => {
+      if (String(url).includes("/api/checkout/delivery-window"))
+        return windowPayload({ orderSubsidy: 25000 });
+      if (String(url).includes("/api/shipping/rates")) return ratesPayload();
+      throw new Error(`unexpected fetch ${url}`);
+    });
+    render(<CheckoutPageContent />);
+    fireEvent.click(await screen.findByRole("button", { name: /pilih lokasi di peta/i }));
+    fireEvent.click(await screen.findByTestId("map-pin"));
+    await settle();
+    // applied = min(25000, 18000) = 18000 (never the raw 25000 max); net = 0
+    expect(screen.getByText(`−${idr(18000)}`)).toBeInTheDocument();
+    expect(screen.getByText(idr(0))).toBeInTheDocument(); // Pengiriman net 0
+    // Total = cartTotal + 0 — assert on the totals bar itself (OrderSummary
+    // also renders the item's Rp 100.000, so a global query is ambiguous)
+    const bar = document.querySelector(".fixed.bottom-0");
+    // numberToIdr emits NBSP; the raw textContent keeps it — normalize both
+    // sides rather than writing a literal NBSP
+    expect((bar?.textContent ?? "").replace(/\u00A0/g, " ")).toContain(`Total${idr(100000)}`);
   });
 });

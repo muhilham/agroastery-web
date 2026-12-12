@@ -10,10 +10,11 @@
  *   instant  -> { instant }
  *
  * A cart's effective window is the MOST RESTRICTIVE among its products
- * (`instant` > `same_day` > `standard`). Past the 16:00 WIB same-day cutoff,
- * a restricted cart additionally loses its `same_day` rows (the server refuses
- * those pairs at submit — keep both sides on the same predicate so the UI
- * never offers a row that 400s).
+ * (`instant` > `same_day` > `standard`). Issue #251 class law: the `same_day`
+ * class is NEVER filtered out — past cutoff/outside staffed hours a
+ * same_day row stays quotable, badged deferred, and the server accepts it
+ * with delivery_deferred=true. Only `instant` rows filter out when staff are
+ * not present (instantAllowed).
  *
  * Display grouping (`classifyRateGroup` in labels.ts) collapses
  * instant+same_day into one "Instan" section and CANNOT express the
@@ -68,19 +69,22 @@ export function allowedClassesForWindow(window: DeliveryWindow): ServiceClass[] 
 }
 
 /**
- * Effective allowed classes at quote/render time: past the same-day cutoff a
- * restricted cart loses `same_day` rows too (server-side this is the req-4
- * CUTOFF_PASSED gate — keep both sides identical).
+ * Effective allowed classes at quote/render time (issue #251 class law —
+ * replaces #248's "restricted window past cutoff drops same_day"):
+ * `same_day` is NEVER removed from the window base set — it is the deferred
+ * vehicle (an out-of-hours same_day row stays visible, badged deferred, and
+ * the server accepts it with delivery_deferred=true). Only `instant` filters
+ * out when `!instantAllowed` (staff not present). So a `same_day`-window cart
+ * always has ≥ one quotable row; an `instant`-window cart outside staffed
+ * hours is the disclosed empty-set exception (the server's
+ * COURIER_NOT_ALLOWED 400 is the correct behavior there).
  */
 export function allowedClassesForCart(
   window: DeliveryWindow,
-  pastCutoff: boolean
+  instantAllowed: boolean
 ): ServiceClass[] {
   const allowed = allowedClassesForWindow(window);
-  if (window !== "standard" && pastCutoff) {
-    return allowed.filter((c) => c !== "same_day");
-  }
-  return allowed;
+  return instantAllowed ? allowed : allowed.filter((c) => c !== "instant");
 }
 
 /** Most restrictive window over a list (empty/unknown → standard). */
@@ -103,11 +107,20 @@ export function mostRestrictiveWindow(
 export function rateAllowed(
   rate: Pick<NormalizedRate, "serviceType">,
   window: DeliveryWindow,
-  pastCutoff: boolean
+  instantAllowed: boolean
 ): boolean {
-  return allowedClassesForCart(window, pastCutoff).includes(
+  return allowedClassesForCart(window, instantAllowed).includes(
     classifyServiceClass(rate.serviceType)
   );
+}
+
+/** Filter-state shape the client hook threads through (issue #251: gains
+ * `instantAllowed`; `deferred`/`promiseText` ride along for badge copy but
+ * the filter itself keys on the allowed set only). */
+export interface WindowFilterState {
+  window: DeliveryWindow;
+  pastCutoff: boolean;
+  instantAllowed: boolean;
 }
 
 /**
@@ -118,10 +131,10 @@ export function rateAllowed(
  */
 export function filterRatesByWindow(
   rates: NormalizedRate[],
-  windowState: { window: DeliveryWindow; pastCutoff: boolean } | null
+  windowState: WindowFilterState | null
 ): NormalizedRate[] {
   if (!windowState || windowState.window === "standard") return rates;
-  return rates.filter((r) => rateAllowed(r, windowState.window, windowState.pastCutoff));
+  return rates.filter((r) => rateAllowed(r, windowState.window, windowState.instantAllowed));
 }
 
 /**

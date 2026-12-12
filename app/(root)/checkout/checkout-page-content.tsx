@@ -33,6 +33,7 @@ import ShippingSelector from "@/components/checkout/ShippingSelector";
 import { useCheckoutShipping, destinationFromAddress } from "@/lib/checkout/useCheckoutShipping";
 import { useDeliveryWindow } from "@/lib/checkout/useDeliveryWindow";
 import { DELIVERY_WINDOW_GEO_COPY } from "@/lib/shipping/deliveryWindow";
+import { netShipping } from "@/lib/shipping/subsidy";
 import {
   planSubmitGate,
   type SubmitGateCode,
@@ -121,6 +122,10 @@ export default function CheckoutPageContent() {
 
   // #248: restricted-cart banner time source (server fields only — never a
   // NEXT_PUBLIC_ mirror of the cutoff). Null while the endpoint is down.
+  // Issue #251: the "setelah itu hanya kurir Instan" framing became FALSE —
+  // instant is staffed-hours-bound now and nothing is "only" anymore; the
+  // deferred framing replaces it (same_day rows stay quotable, scheduled
+  // next working morning).
   const windowBanner =
     deliveryWindow.info && deliveryWindow.info.window !== "standard"
       ? (() => {
@@ -128,7 +133,7 @@ export default function CheckoutPageContent() {
           const mm = String(cutoffMinute).padStart(2, "0");
           return window === "instant"
             ? "Item di keranjang ini hanya bisa dikirim kurir Instan."
-            : `Item di keranjang ini harus tiba hari ini — pesan sebelum ${cutoffHour}:${mm} WIB, setelah itu hanya kurir Instan.`;
+            : `Item di keranjang ini harus tiba hari ini — pesan sebelum ${cutoffHour}:${mm} WIB, setelah itu dijadwalkan pagi berikutnya.`;
         })()
       : null;
 
@@ -242,7 +247,16 @@ export default function CheckoutPageContent() {
   }, [addresses, applyAddressToForm, form, resetShipping, quoteForAddress]);
 
   const shippingCost = selectedShipping?.price ?? 0;
-  const total = cartTotal + shippingCost;
+
+  // Issue #251 §2: live totals use the SAME pure subsidy arithmetic the
+  // server re-verifies (the UI cannot lie). orderSubsidy is the pre-cap max
+  // from the delivery-window endpoint; shippingCost is the GROSS quoted rate
+  // (the client submits gross — the server discounts authoritatively).
+  const subsidyMax = deliveryWindow.info?.orderSubsidy ?? 0;
+  const { net: netShippingCost, applied: subsidyAppliedDisplay } = netShipping(
+    shippingCost,
+    subsidyMax
+  );
 
   const onSubmit = async (values: TForm) => {
     if (cartItems.length === 0) {
@@ -287,6 +301,8 @@ export default function CheckoutPageContent() {
           shippingCourier: values.fulfillmentMethod === "pickup" ? "pickup" : (selectedShipping?.raw?.courier_code ?? undefined),
           shippingService: values.fulfillmentMethod === "pickup" ? undefined : (selectedShipping?.raw?.courier_service_code ?? undefined),
           shippingCost: values.fulfillmentMethod === "pickup" ? 0 : shippingCost,
+          // Issue #251: advisory echo only — the server recomputes from db.
+          subsidyApplied: values.fulfillmentMethod === "pickup" ? 0 : subsidyAppliedDisplay,
           shippingEtd: values.fulfillmentMethod === "pickup" ? undefined : (selectedShipping?.eta ?? undefined),
           notes: values.notes || undefined,
           idempotencyKey: idempotencyKey.current,
@@ -301,10 +317,13 @@ export default function CheckoutPageContent() {
         if (data.code === "SHIPPING_RATE_STALE" || data.code === "SHIPPING_RATE_UNAVAILABLE") {
           refreshAfterDrift();
         }
-        // #248 req 4 — server-gate codes via the pure planSubmitGate seam
-        // (canonical order: resetShipping → setShippingError(copy) →
+        // #248 req 4 + #251 — server-gate codes via the pure planSubmitGate
+        // seam (canonical order: resetShipping → setShippingError(copy) →
         // destination/map flags → submitError banner; ≥2 gates coalesce).
-        const gateCodes = ["GEO_REQUIRED", "COURIER_NOT_ALLOWED", "CUTOFF_PASSED"];
+        // CUTOFF_PASSED is deleted (#251): nothing emits it — a deferred
+        // same_day selection 200s now; leaving the code in this array would
+        // keep dead consumer mapping with no compile/test signal.
+        const gateCodes = ["GEO_REQUIRED", "COURIER_NOT_ALLOWED"];
         const fired = gateCodes.filter((c) => c === data.code);
         if (fired.length > 0) {
           const plan = planSubmitGate(fired[0] as SubmitGateCode, {
@@ -503,6 +522,8 @@ export default function CheckoutPageContent() {
                         pickupIsTomorrow: deliveryWindow.info.pickupIsTomorrow,
                         morningPickupHour: deliveryWindow.info.morningPickupHour,
                         morningPickupMinute: deliveryWindow.info.morningPickupMinute,
+                        deferred: deliveryWindow.info.deferred,
+                        promiseText: deliveryWindow.info.promiseText,
                       }
                     : null
                 }
@@ -578,13 +599,22 @@ export default function CheckoutPageContent() {
               {fulfillmentMethod === "pickup"
                 ? "Gratis (Ambil Sendiri)"
                 : selectedShipping
-                ? numberToIdr({ nominal: shippingCost })
+                ? numberToIdr({ nominal: netShippingCost })
                 : "-"}
             </span>
           </div>
+          {/* Issue #251 §2: applied subsidy line — only when it discounts
+              something; the cap case (ongkir 5.000, subsidy 10.000) shows the
+              APPLIED amount, never the raw max. */}
+          {subsidyAppliedDisplay > 0 && (
+            <div className="flex justify-between text-sm text-secondary mb-2">
+              <span>Diskon ongkir</span>
+              <span className="text-primary">−{numberToIdr({ nominal: subsidyAppliedDisplay })}</span>
+            </div>
+          )}
           <div className="flex justify-between font-bold text-primary mb-3">
             <span>Total</span>
-            <span>{numberToIdr({ nominal: total })}</span>
+            <span>{numberToIdr({ nominal: cartTotal + netShippingCost })}</span>
           </div>
           <Button
             type="submit"

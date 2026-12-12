@@ -928,6 +928,8 @@ CREATE TABLE IF NOT EXISTS "public"."ecom_orders" (
     "shipping_service" "text",
     "shipping_cost" bigint DEFAULT 0 NOT NULL,
     "shipping_etd" "text",
+    "delivery_deferred" boolean DEFAULT false NOT NULL,
+    "shipping_subsidy_applied" integer DEFAULT 0 NOT NULL,
     "tracking_number" "text",
     "biteship_order_id" "text",
     "payment_method" "text",

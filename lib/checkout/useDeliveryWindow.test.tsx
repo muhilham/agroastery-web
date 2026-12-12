@@ -38,6 +38,12 @@ function payload(over: Record<string, unknown> = {}) {
       morningPickupMinute: 0,
       morningPickupDate: "2026-09-01",
       pickupIsTomorrow: true,
+      // issue #251: the four new contract fields (required — a response
+      // missing any of them is rejected as endpoint-down)
+      instantAllowed: true,
+      deferred: false,
+      promiseText: "",
+      orderSubsidy: 0,
       ...over,
     }),
   };
@@ -49,7 +55,17 @@ describe("useDeliveryWindow", () => {
   it("fetches once per distinct variantId-set; windowState identity-stable across re-renders", async () => {
     mockFetch.mockResolvedValue(payload());
     const { result, rerender } = renderHook(() => useDeliveryWindow(cart));
-    await waitFor(() => expect(result.current.windowState).toEqual({ window: "same_day", pastCutoff: false }));
+    // issue #251: windowState is now the five-primitive shape (the filter law
+    // instantAllowed + badge-copy deferred/promiseText ride along)
+    await waitFor(() =>
+      expect(result.current.windowState).toEqual({
+        window: "same_day",
+        pastCutoff: false,
+        instantAllowed: true,
+        deferred: false,
+        promiseText: "",
+      })
+    );
     expect(mockFetch).toHaveBeenCalledTimes(1);
     const before = result.current.windowState;
     rerender();
@@ -121,6 +137,18 @@ describe("useDeliveryWindow", () => {
     ["pastCutoff non-boolean", (p: Record<string, unknown>) => { p.pastCutoff = "nope"; }] as const,
     ["missing cutoffAt", (p: Record<string, unknown>) => { delete p.cutoffAt; }] as const,
     ["unknown window value", (p: Record<string, unknown>) => { p.window = "midnight"; }] as const,
+    // issue #251: the four new fields are part of the contract — a stale
+    // server omitting any of them must be treated as endpoint-down, never
+    // rendered (undefined deferred would suppress badges, undefined
+    // orderSubsidy would silently zero the totals line).
+    ["missing instantAllowed", (p: Record<string, unknown>) => { delete p.instantAllowed; }] as const,
+    ["instantAllowed non-boolean", (p: Record<string, unknown>) => { p.instantAllowed = 1; }] as const,
+    ["missing deferred", (p: Record<string, unknown>) => { delete p.deferred; }] as const,
+    ["deferred non-boolean", (p: Record<string, unknown>) => { p.deferred = "yes"; }] as const,
+    ["missing promiseText", (p: Record<string, unknown>) => { delete p.promiseText; }] as const,
+    ["promiseText non-string", (p: Record<string, unknown>) => { p.promiseText = null; }] as const,
+    ["missing orderSubsidy", (p: Record<string, unknown>) => { delete p.orderSubsidy; }] as const,
+    ["orderSubsidy non-number", (p: Record<string, unknown>) => { p.orderSubsidy = "10000"; }] as const,
   ])("shape validation rejects %s -> null (endpoint-down semantics)", async (label: string, mutate: (p: Record<string, unknown>) => void) => {
     const body: Record<string, unknown> = {
       window: "same_day",
@@ -132,6 +160,10 @@ describe("useDeliveryWindow", () => {
       morningPickupMinute: 0,
       morningPickupDate: "2026-09-01",
       pickupIsTomorrow: true,
+      instantAllowed: true,
+      deferred: false,
+      promiseText: "",
+      orderSubsidy: 0,
     };
     mutate(body);
     mockFetch.mockResolvedValue({ ok: true, json: async () => body });
