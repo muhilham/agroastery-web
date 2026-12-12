@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { NextRequest } from "next/server";
 import { checkoutOriginGeo, CHECKOUT_COURIERS_GEO } from "@/lib/checkout/shippingQuote";
 
@@ -92,11 +92,32 @@ function checkoutReq(body: Record<string, unknown>): NextRequest {
 describe("POST /api/checkout", () => {
   let lastOrderInsert: Record<string, unknown> | null = null;
   let lastSessionUpdate: Record<string, unknown> | null = null;
+  // Issue #251: the shop_settings singleton read result served by the
+  // mockHappyDb branch (reset to the live 09:00–18:00 Mon–Sat row each test;
+  // tests may swap in the read-error variant to pin the fail-safe defaults).
+  let shopSettingsResult: { data: unknown; error: unknown } = {
+    data: { open_hour: "09:00:00", close_hour: "18:00:00", working_days: [1, 2, 3, 4, 5, 6] },
+    error: null,
+  };
+
+  /** Pin the fake clock (WIB wall-clock math in the route reads `Date`). */
+  function atWib(utcDate: Date) {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(utcDate);
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
 
   beforeEach(() => {
     lastOrderInsert = null;
     lastSessionUpdate = null;
     vi.clearAllMocks();
+    shopSettingsResult = {
+      data: { open_hour: "09:00:00", close_hour: "18:00:00", working_days: [1, 2, 3, 4, 5, 6] },
+      error: null,
+    };
     mockValidateStockAvailability.mockReturnValue({ valid: true });
     mockDecrementStock.mockResolvedValue({ success: true });
     // Default: a fresh quote agreeing with baseBody.shippingCost (15000),
@@ -134,6 +155,15 @@ describe("POST /api/checkout", () => {
       }
       if (table === "product_variant_option_values") {
         return { select: () => ({ in: () => Promise.resolve({ data: [], error: null }) }) };
+      }
+      if (table === "shop_settings") {
+        // Issue #251: getShopSettings() reads the singleton via
+        // .eq("id", true).maybeSingle() — serve the configurable result.
+        return {
+          select: () => ({
+            eq: () => ({ maybeSingle: () => Promise.resolve(shopSettingsResult) }),
+          }),
+        };
       }
       if (table === "ecom_orders") {
         return {
@@ -501,9 +531,9 @@ describe("POST /api/checkout", () => {
 
   // ---- #248 req 4: delivery-window gates ----
 
-  function dbWithWindow(window: string | null) {
+  function dbWithWindow(window: string | null, productExtras: Record<string, unknown> = {}) {
     mockHappyDb();
-    // override the products row with delivery_window
+    // override the products row with delivery_window (+ #251 shipping_subsidy)
     const base = mockFrom.getMockImplementation()!;
     mockFrom.mockImplementation((table: string) => {
       if (table === "products") {
@@ -518,6 +548,8 @@ describe("POST /api/checkout", () => {
                     is_global: true,
                     is_global_discountable: true,
                     delivery_window: window,
+                    shipping_subsidy: null,
+                    ...productExtras,
                   },
                 ],
                 error: null,
@@ -558,7 +590,10 @@ describe("POST /api/checkout", () => {
     expect(mockFetchBiteshipRates).not.toHaveBeenCalled();
   });
 
-  it("#248: restricted cart + same-day pair past mocked cutoff -> 400 CUTOFF_PASSED", async () => {
+  it("#251: same-day selection past cutoff -> 200 + deferred:true (CUTOFF_PASSED refusal deleted)", async () => {
+    // Mon 2026-08-31 17:00 WIB: staffed hours (instant still allowed) but
+    // past the 16:00 same-day cutoff — the temporal state must never 400.
+    atWib(new Date(Date.UTC(2026, 7, 31, 10, 0, 0)));
     dbWithWindow("same_day");
     mockIsPastCutoff.mockReturnValue(true);
     mockFetchBiteshipRates.mockResolvedValue([
@@ -572,11 +607,27 @@ describe("POST /api/checkout", () => {
         shippingService: "same_day",
       })
     );
-    expect(res.status).toBe(400);
-    expect((await res.json()).code).toBe("CUTOFF_PASSED");
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.orderId).toBe("order-1");
+    expect(json.deferred).toBe(true);
+    // pickup Tue 09:00 from the live shop_settings row (open 09:00)
+    expect(json.promiseText).toBe("Dikirim besok pagi, tiba ±9–12");
+    expect(json.subsidyApplied).toBe(0);
+    expect(lastOrderInsert).not.toBeNull();
+    expect(lastOrderInsert!.delivery_deferred).toBe(true);
+    // deferred promise text OVERWRITES the courier ETD in the insert...
+    expect(lastOrderInsert!.shipping_etd).toBe(json.promiseText);
+    // ...and no subsidy: net ongkir == gross
+    expect(lastOrderInsert!.shipping_cost).toBe(15000);
+    expect(lastOrderInsert!.shipping_subsidy_applied).toBe(0);
   });
-  it("#248: non-grab same_day-TYPED rate past cutoff -> CUTOFF_PASSED not COURIER_NOT_ALLOWED (gate is type-based, not label-based)", async () => {
+  it("#251: non-grab same_day-TYPED rate past cutoff -> 200 + deferred (gate stays type-based, not label-based)", async () => {
+    // Fail-safe variant: shop_settings read errors -> DEFAULT settings
+    // (open 09:00, Mon–Sat) — checkout keeps functioning.
+    atWib(new Date(Date.UTC(2026, 7, 31, 10, 0, 0)));
     dbWithWindow("same_day");
+    shopSettingsResult = { data: null, error: { message: "shop_settings down" } };
     mockIsPastCutoff.mockReturnValue(true);
     mockFetchBiteshipRates.mockResolvedValue([
       { ...rateEntry(15000, "lalamove", "sameday"), service_type: "same_day" },
@@ -589,10 +640,13 @@ describe("POST /api/checkout", () => {
         shippingService: "sameday",
       })
     );
-    expect(res.status).toBe(400);
+    expect(res.status).toBe(200);
     // req 4 same-day CLASS = classifyServiceClass(service_type), courier-
-    // agnostic — terminal cutoff banner, not the re-select flow
-    expect((await res.json()).code).toBe("CUTOFF_PASSED");
+    // agnostic: the same_day class is NEVER dropped past cutoff — the order
+    // is accepted with delivery_deferred=true instead of 400ing.
+    const json = await res.json();
+    expect(json.deferred).toBe(true);
+    expect(lastOrderInsert!.delivery_deferred).toBe(true);
   });
 
   it("#248: absent service_type on the matched row -> fail-closed COURIER_NOT_ALLOWED", async () => {
@@ -627,6 +681,82 @@ describe("POST /api/checkout", () => {
       })
     );
     expect(res.status).toBe(200);
+  });
+
+  it("#251: regular courier on a same_day cart still 400s COURIER_NOT_ALLOWED", async () => {
+    // NEW LAW: the same_day class is never filtered, but `regular` was never
+    // in the same_day window's allowed set — membership gate stays.
+    dbWithWindow("same_day");
+    mockIsPastCutoff.mockReturnValue(false);
+    mockFetchBiteshipRates.mockResolvedValue([
+      { ...rateEntry(15000, "jne", "reg"), service_type: "regular" },
+    ]);
+    const res = await POST(
+      checkoutReq({
+        ...baseBody,
+        shippingAddress: geoAddr,
+        shippingCourier: "jne",
+        shippingService: "reg",
+      })
+    );
+    expect(res.status).toBe(400);
+    expect((await res.json()).code).toBe("COURIER_NOT_ALLOWED");
+  });
+
+  it("#251: instant-only-window cart at 23:00 WIB (staff gone) -> 400 COURIER_NOT_ALLOWED", async () => {
+    // Mon 2026-08-31 23:00 WIB = 16:00 UTC: a working day but outside the
+    // staffed 09:00–18:00 window -> instantAllowed=false -> the instant-window
+    // cart's allowed set is EMPTY (the disclosed 400 edge).
+    atWib(new Date(Date.UTC(2026, 7, 31, 16, 0, 0)));
+    dbWithWindow("instant");
+    mockIsPastCutoff.mockReturnValue(true);
+    mockFetchBiteshipRates.mockResolvedValue([
+      { ...rateEntry(15000, "grab", "instant"), service_type: "instant" },
+    ]);
+    const res = await POST(
+      checkoutReq({
+        ...baseBody,
+        shippingAddress: geoAddr,
+        shippingCourier: "grab",
+        shippingService: "instant",
+      })
+    );
+    expect(res.status).toBe(400);
+    expect((await res.json()).code).toBe("COURIER_NOT_ALLOWED");
+  });
+
+  it("#251: subsidy is flat per order (MAX, not SUM): 3 units still apply 10000", async () => {
+    dbWithWindow("standard", { shipping_subsidy: 10000 });
+    mockFetchBiteshipRates.mockResolvedValue([rateEntry(25000, "jne", "reg")]);
+    const res = await POST(
+      checkoutReq({
+        ...baseBody,
+        items: [{ variantId: "11111111-1111-1111-1111-111111111111", quantity: 3 }],
+        shippingCost: 25000,
+      })
+    );
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    // gross ongkir 25000, subsidy max 10000 (3 units do NOT triple it)
+    expect(json.subsidyApplied).toBe(10000);
+    expect(json.total).toBe(315000); // subtotal 3x100000 + net 15000
+    expect(lastOrderInsert!.subtotal).toBe(300000);
+    expect(lastOrderInsert!.shipping_cost).toBe(15000); // net, not gross
+    expect(lastOrderInsert!.shipping_subsidy_applied).toBe(10000);
+    expect(lastOrderInsert!.total).toBe(315000);
+  });
+
+  it("#251: subsidy is capped at gross ongkir: 5000 gross with 10000 subsidy -> applied 5000, net 0", async () => {
+    dbWithWindow("standard", { shipping_subsidy: 10000 });
+    mockFetchBiteshipRates.mockResolvedValue([rateEntry(5000, "jne", "reg")]);
+    const res = await POST(checkoutReq({ ...baseBody, shippingCost: 5000 }));
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.subsidyApplied).toBe(5000);
+    expect(json.total).toBe(100000); // subtotal 100000 + net ongkir 0
+    expect(lastOrderInsert!.shipping_cost).toBe(0);
+    expect(lastOrderInsert!.shipping_subsidy_applied).toBe(5000);
+    expect(lastOrderInsert!.total).toBe(100000);
   });
 
   it("#248: products-select error + delivery cart -> 500 DB_ERROR", async () => {

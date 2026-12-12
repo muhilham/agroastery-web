@@ -348,6 +348,8 @@ export type Database = {
           shipping_address: Json
           shipping_cost: number
           shipping_courier: string | null
+          delivery_deferred: boolean
+          shipping_subsidy_applied: number
           shipping_etd: string | null
           shipping_service: string | null
           status: string
@@ -383,6 +385,8 @@ export type Database = {
           shipping_address: Json
           shipping_cost?: number
           shipping_courier?: string | null
+          delivery_deferred?: boolean
+          shipping_subsidy_applied?: number
           shipping_etd?: string | null
           shipping_service?: string | null
           status?: string
@@ -418,6 +422,8 @@ export type Database = {
           shipping_address?: Json
           shipping_cost?: number
           shipping_courier?: string | null
+          delivery_deferred?: boolean
+          shipping_subsidy_applied?: number
           shipping_etd?: string | null
           shipping_service?: string | null
           status?: string
@@ -918,6 +924,7 @@ export type Database = {
           base_price: number
           category_ids: string[] | null
           created_at: string
+          shipping_subsidy: number | null
           delivery_window: string
           description: string | null
           id: string
@@ -937,6 +944,7 @@ export type Database = {
           base_price: number
           category_ids?: string[] | null
           created_at?: string
+          shipping_subsidy?: number | null
           delivery_window?: string
           description?: string | null
           id?: string
@@ -956,6 +964,7 @@ export type Database = {
           base_price?: number
           category_ids?: string[] | null
           created_at?: string
+          shipping_subsidy?: number | null
           delivery_window?: string
           description?: string | null
           id?: string
@@ -969,6 +978,34 @@ export type Database = {
           sku?: string | null
           slug?: string | null
           unit?: string
+          updated_at?: string | null
+        }
+        Relationships: []
+      }
+      shop_settings: {
+        // Issue #251: agr-ops migration 094 (shared prod DB, live since
+        // v1.81.0) — the storefront checkout reads the singleton's staffed
+        // hours. Web never writes it; time columns arrive as "HH:MM:SS"
+        // strings from PostgREST.
+        Row: {
+          id: boolean
+          open_hour: string
+          close_hour: string
+          working_days: number[] | null
+          updated_at: string | null
+        }
+        Insert: {
+          id?: boolean
+          open_hour?: string
+          close_hour?: string
+          working_days?: number[] | null
+          updated_at?: string | null
+        }
+        Update: {
+          id?: boolean
+          open_hour?: string
+          close_hour?: string
+          working_days?: number[] | null
           updated_at?: string | null
         }
         Relationships: []

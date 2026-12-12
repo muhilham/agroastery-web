@@ -1,7 +1,12 @@
 import { createSupabaseAdminClient } from '@/lib/supabase/server';
 import { checkoutOriginGeo, checkoutOriginPostal } from '@/lib/checkout/shippingQuote';
-import { getSchedulingFields } from './scheduledDelivery';
+import {
+  getSchedulingFields,
+  wibNow,
+  calculateNextMorningPickup,
+} from './scheduledDelivery';
 import { getOrderDeliveryWindow } from './orderWindow';
+import { getShopSettings, promiseText } from '@/lib/shop/settings';
 
 type BiteshipDraftResponse = {
   success: boolean;
@@ -46,7 +51,7 @@ export async function createBiteshipDraft(
   const { data: order, error: orderError } = await supabase
     .from('ecom_orders')
     .select(
-      'id, customer_name, customer_phone, customer_email, shipping_address, shipping_courier, shipping_service, notes'
+      'id, customer_name, customer_phone, customer_email, shipping_address, shipping_courier, shipping_service, notes, shipping_etd, delivery_deferred'
     )
     .eq('id', orderId)
     .single();
@@ -92,6 +97,43 @@ export async function createBiteshipDraft(
   // defaults to standard; the draft retries instead).
   const window = await getOrderDeliveryWindow(orderId);
 
+  // Issue #251: live staff-hours settings drive the scheduling day-math (the
+  // MORNING_PICKUP_* env is retired) and the deferred flag rides the order
+  // row this function already reads.
+  const settings = await getShopSettings();
+
+  // Late-payer honest degradation (#251): a deferred order's stored
+  // shipping_etd promise was computed at ORDER time; payment can land hours
+  // later. Compute the pickup date at BOOKING time from the same settings —
+  // k≥1 means it can only be later — and when the recomputed promise differs
+  // from the stored text (e.g. Sun-night order promised "Dikirim Senin pagi"
+  // but paid Mon 10:00 after open → now Tuesday), rewrite the order row so
+  // downstream (Jubelio / email-forward / ops views) reads truth.
+  if (order.delivery_deferred) {
+    const nowWib = wibNow();
+    const pickup = calculateNextMorningPickup(
+      nowWib,
+      settings.workingDaysIso,
+      settings.openHour,
+      settings.openMinute
+    );
+    const freshPromise = promiseText(settings, pickup, nowWib);
+    if (freshPromise !== (order.shipping_etd ?? null)) {
+      const { error: etdError } = await supabase
+        .from('ecom_orders')
+        .update({ shipping_etd: freshPromise })
+        .eq('id', orderId);
+      if (etdError) {
+        // Non-fatal: the draft still books the LIVE (later) date — the row
+        // just keeps the stale promise. Log loudly for ops visibility.
+        console.error(
+          `[createBiteshipDraft] Failed to refresh deferred shipping_etd for order ${orderId}:`,
+          etdError
+        );
+      }
+    }
+  }
+
   const includeItemCategory = shouldSendItemCategory(
     order.shipping_courier,
     order.shipping_service
@@ -121,7 +163,13 @@ export async function createBiteshipDraft(
     // #248: restricted windows never get the silent next-morning reschedule.
     // NOTE: referenceId is composite on retry (`${orderId}--retry-N-ts`,
     // retryDraft.ts:172) — the window is ALWAYS resolved from orderId.
-    ...getSchedulingFields(order.shipping_courier, order.shipping_service, referenceId, window),
+    // Issue #251: deferred short-circuits that guard at the TOP (a deferred
+    // order schedules next working morning regardless of courier label or
+    // cutoff state); settings drive the pickup day-math.
+    ...getSchedulingFields(order.shipping_courier, order.shipping_service, referenceId, window, {
+      deferred: Boolean(order.delivery_deferred),
+      settings,
+    }),
     ...(order.notes ? { order_note: order.notes } : {}),
     reference_id: referenceId,
 

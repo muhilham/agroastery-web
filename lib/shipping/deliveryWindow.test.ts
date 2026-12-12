@@ -1,8 +1,8 @@
 /**
- * #248 req 2/4/6: the delivery-window predicate module.
+ * #248 req 2/4/6 + #251: the delivery-window predicate module.
  * Most-restrictive-wins table, classifyServiceClass spelling matrix,
- * allowed-set per window incl. the past-cutoff same_day drop, and the
- * 16:00:00 boundary parity with isTimePastCutoff.
+ * allowed-set per window incl. the #251 instant-only drop, and the
+ * type-based same-day rate predicate.
  */
 import { describe, it, expect } from "vitest";
 import {
@@ -15,7 +15,6 @@ import {
   isSameDayWindowRate,
   type DeliveryWindow,
 } from "./deliveryWindow";
-import { isTimePastCutoff } from "@/lib/biteship/scheduledDelivery";
 import type { NormalizedRate } from "@/lib/types/shipping";
 
 const rate = (over: Partial<NormalizedRate> = {}): NormalizedRate => ({
@@ -70,51 +69,54 @@ describe("allowed sets", () => {
     expect(allowedClassesForWindow("instant")).toEqual(["instant"]);
   });
 
-  it("past cutoff drops same_day from RESTRICTED windows only", () => {
-    expect(allowedClassesForCart("same_day", true)).toEqual(["instant"]);
-    expect(allowedClassesForCart("instant", true)).toEqual(["instant"]);
-    // standard keeps everything — #212 next-morning scheduling still applies
+  // Issue #251 class law: only `instant` filters out (staff absence);
+  // `same_day` is NEVER removed — it is the deferred vehicle.
+  it("outside staffed hours drops instant only; same_day always survives", () => {
+    expect(allowedClassesForCart("same_day", false)).toEqual(["same_day"]);
+    expect(allowedClassesForCart("instant", false)).toEqual([]);
+    // standard keeps same_day/regular — only instant goes
+    expect(allowedClassesForCart("standard", false)).toEqual(["same_day", "regular"]);
+    expect(allowedClassesForCart("same_day", true)).toEqual(["instant", "same_day"]);
     expect(allowedClassesForCart("standard", true)).toEqual(["instant", "same_day", "regular"]);
-    expect(allowedClassesForCart("same_day", false)).toEqual(["instant", "same_day"]);
-  });
-
-  it("16:00:00 boundary parity: same cutoff source as isTimePastCutoff", () => {
-    // isTimePastCutoff(16,0) === true => the drop side uses exactly this flag
-    expect(isTimePastCutoff(16, 0)).toBe(true);
-    expect(isTimePastCutoff(15, 59)).toBe(false);
-    expect(allowedClassesForCart("same_day", isTimePastCutoff(16, 0))).toEqual(["instant"]);
-    expect(allowedClassesForCart("same_day", isTimePastCutoff(15, 59))).toEqual(["instant", "same_day"]);
+    expect(allowedClassesForCart("instant", true)).toEqual(["instant"]);
   });
 });
 
 describe("rateAllowed / filterRatesByWindow", () => {
   it("restricted cart drops unclassifiable rows (fail-closed)", () => {
-    expect(rateAllowed({ serviceType: undefined }, "instant", false)).toBe(false);
-    expect(rateAllowed({ serviceType: undefined }, "same_day", false)).toBe(false); // absent -> regular
-    expect(rateAllowed({ serviceType: "regular" }, "same_day", false)).toBe(false);
+    expect(rateAllowed({ serviceType: undefined }, "instant", true)).toBe(false);
+    expect(rateAllowed({ serviceType: undefined }, "same_day", true)).toBe(false); // absent -> regular
+    expect(rateAllowed({ serviceType: "regular" }, "same_day", true)).toBe(false);
   });
 
   it("windowState null => no-op (endpoint down keeps full list)", () => {
     const rates = [rate({ code: "a", serviceType: "regular" }), rate({ code: "b", serviceType: "instant" })];
     expect(filterRatesByWindow(rates, null)).toBe(rates);
-    expect(filterRatesByWindow(rates, { window: "standard", pastCutoff: false })).toBe(rates);
+    expect(filterRatesByWindow(rates, { window: "standard", pastCutoff: false, instantAllowed: true })).toBe(rates);
   });
 
-  it("filters the list; partial drops keep the rest", () => {
+  it("filters the list; partial drops keep the rest (#251 law)", () => {
     const rates = [
       rate({ code: "reg", serviceType: "regular" }),
       rate({ code: "sd", serviceType: "same_day" }),
       rate({ code: "ins", serviceType: "instant" }),
     ];
+    // staffed hours: same_day window keeps instant + same_day
     expect(
-      filterRatesByWindow(rates, { window: "same_day", pastCutoff: false }).map((r) => r.code)
+      filterRatesByWindow(rates, { window: "same_day", pastCutoff: false, instantAllowed: true }).map((r) => r.code)
     ).toEqual(["sd", "ins"]);
+    // outside staffed hours: instant drops, same_day SURVIVES (deferred
+    // vehicle); regular was never in the same_day base set (#248 law)
     expect(
-      filterRatesByWindow(rates, { window: "same_day", pastCutoff: true }).map((r) => r.code)
-    ).toEqual(["ins"]);
+      filterRatesByWindow(rates, { window: "same_day", pastCutoff: true, instantAllowed: false }).map((r) => r.code)
+    ).toEqual(["sd"]);
     expect(
-      filterRatesByWindow(rates, { window: "instant", pastCutoff: false }).map((r) => r.code)
+      filterRatesByWindow(rates, { window: "instant", pastCutoff: false, instantAllowed: true }).map((r) => r.code)
     ).toEqual(["ins"]);
+    // instant-window cart outside staffed hours: EMPTY set (disclosed 400 edge)
+    expect(
+      filterRatesByWindow(rates, { window: "instant", pastCutoff: false, instantAllowed: false }).map((r) => r.code)
+    ).toEqual([]);
   });
 });
 

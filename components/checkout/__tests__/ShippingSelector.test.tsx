@@ -347,7 +347,7 @@ describe("ShippingSelector", () => {
         shippingRates={geoRates}
         selectedShipping={null}
         onSelect={vi.fn()}
-        windowBanner="Item di keranjang ini harus tiba hari ini — pesan sebelum 16:00 WIB, setelah itu hanya kurir Instan."
+        windowBanner="Item di keranjang ini harus tiba hari ini — pesan sebelum 16:00 WIB, setelah itu dijadwalkan pagi berikutnya."
       />
     );
     expect(screen.getByText(/harus tiba hari ini/i)).toBeInTheDocument();
@@ -421,5 +421,84 @@ describe("ShippingSelector", () => {
     );
     expect(screen.getAllByRole("radio")).toHaveLength(1);
     expect(screen.queryByText(/Besok pagi|Senin pagi/)).not.toBeInTheDocument();
+  });
+
+  // ---- issue #251: deferred badge (`pastCutoff || deferred` gate) ----
+  // Copy source splits by tier: a DEFERRED row shows the server-computed
+  // promise text (never the hardcoded Besok/Senin label — a Friday-night
+  // order with the weekend closed must not say "besok").
+
+  it("#251: deferred row past cutoff shows the server promise text, NOT the old 'Besok pagi' label", () => {
+    render(
+      <Wrapper
+        shippingRates={geoRates}
+        selectedShipping={null}
+        onSelect={vi.fn()}
+        cutoff={{
+          pastCutoff: true,
+          pickupIsTomorrow: true,
+          morningPickupHour: 8,
+          morningPickupMinute: 0,
+          deferred: true,
+          promiseText: "Dikirim besok pagi, tiba ±9–12",
+        }}
+      />
+    );
+    // grab same_day row: promise text replaces both the ETA and the label
+    const same = screen.getByLabelText(/Grab Same Day/i);
+    expect(same.closest("label")!.textContent).toContain("Tiba Dikirim besok pagi, tiba ±9–12");
+    expect(same.closest("label")!.textContent).not.toContain("Besok pagi (08:00)");
+    // the other same_day-class rows get it too (type-class gate, not code gate)
+    expect(screen.getAllByText("Tiba Dikirim besok pagi, tiba ±9–12").length).toBeGreaterThanOrEqual(2);
+    // non-same_day rows NEVER get the promise text — grab instant keeps ETA
+    // (it sits below the instan-section collapse; reveal it first. Locating
+    // by /Grab Instant/i text would also match the InstantX anomaly row,
+    // which is same_day-TYPED and rightly badged)
+    fireEvent.click(screen.getByRole("button", { name: /lihat 1 opsi instan lainnya/i }));
+    const instRadio = (screen.getAllByRole("radio") as HTMLInputElement[]).find((r) => r.value === "grab-instant")!;
+    const inst = instRadio.closest("label")!;
+    expect(inst.textContent).not.toContain("Dikirim");
+    expect(inst.textContent).toContain("Tiba 1");
+  });
+
+  it("#251: pre-open/weekend deferred (pastCutoff:false, deferred:true) ALSO shows the badge — impossible under the old pastCutoff-only gate", () => {
+    render(
+      <Wrapper
+        shippingRates={[geoRates[1]]}
+        selectedShipping={null}
+        onSelect={vi.fn()}
+        cutoff={{
+          pastCutoff: false,
+          pickupIsTomorrow: false,
+          morningPickupHour: 8,
+          morningPickupMinute: 0,
+          deferred: true,
+          promiseText: "Dikirim Senin pagi, tiba ±9–12",
+        }}
+      />
+    );
+    const same = screen.getByLabelText(/Grab Same Day/i);
+    expect(same.closest("label")!.textContent).toContain("Tiba Dikirim Senin pagi, tiba ±9–12");
+  });
+
+  it("#251: deferred WITHOUT promiseText falls back to the past-cutoff label path", () => {
+    // `deferred && promiseText` is the conjunction — an empty/absent promise
+    // text must not render an empty badge; the standard label path takes over.
+    render(
+      <Wrapper
+        shippingRates={[geoRates[1]]}
+        selectedShipping={null}
+        onSelect={vi.fn()}
+        cutoff={{
+          pastCutoff: true,
+          pickupIsTomorrow: true,
+          morningPickupHour: 8,
+          morningPickupMinute: 0,
+          deferred: true,
+          promiseText: "",
+        }}
+      />
+    );
+    expect(screen.getByText("Tiba Besok pagi (08:00)")).toBeInTheDocument();
   });
 });

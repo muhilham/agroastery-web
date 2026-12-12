@@ -11,12 +11,23 @@ vi.mock('next/headers', () => ({
   cookies: vi.fn(() => ({ getAll: () => [], set: vi.fn() })),
 }));
 
-const { mockFrom, mockFetchRates, mockCreateDraft, mockOpsAlert } = vi.hoisted(() => ({
+const { mockFrom, mockFetchRates, mockCreateDraft, mockOpsAlert, mockGetShopSettings, mockInstantAllowedNow } = vi.hoisted(() => ({
   mockFrom: vi.fn(),
   mockFetchRates: vi.fn(),
   mockCreateDraft: vi.fn(),
   mockOpsAlert: vi.fn().mockResolvedValue(undefined),
+  mockGetShopSettings: vi.fn(),
+  mockInstantAllowedNow: vi.fn(),
 }));
+
+vi.mock('@/lib/shop/settings', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/shop/settings')>();
+  return {
+    ...actual,
+    getShopSettings: (...args: unknown[]) => mockGetShopSettings(...args),
+    instantAllowedNow: (...args: unknown[]) => mockInstantAllowedNow(...args),
+  };
+});
 
 vi.mock('@/lib/supabase/server', () => ({
   createSupabaseAdminClient: () => ({ from: mockFrom }),
@@ -135,6 +146,82 @@ describe('rankFallbackCandidates (#200 A3: price first, tier second)', () => {
   });
 });
 
+describe('rankFallbackCandidates — #251 class law (instantAllowed / deferred)', () => {
+  const PAIR = { courierCode: 'grab', serviceCode: 'instant', budget: 20000 };
+
+  it('instantAllowed=false removes ONLY instant — same_day is never demoted (old past-cutoff drop-same_day law is gone)', () => {
+    // same_day window, staff absent: base set [instant, same_day] minus
+    // instant → [same_day]. The grab/instant rate dies even though it is the
+    // same courier (a tier-1 swap is still outside the allowed set).
+    const ranked = rankFallbackCandidates(
+      [
+        rate('gojek', 'sameday', 14000, 'same_day', '4-8 hours'),
+        rate('grab', 'instant_car', 13000, 'instant', '1-2 hours'),
+        rate('jne', 'reg', 9000, 'standard', '2 - 3 days'),
+      ] as never,
+      PAIR,
+      'same_day',
+      { instantAllowed: false }
+    );
+    const byPair = new Map(ranked.map((c) => [`${c.rate.courier_code}/${c.rate.courier_service_code}`, c]));
+    expect(byPair.get('gojek/sameday')!.tier).toBe(2); // NOT dropped past any cutoff
+    expect(byPair.get('grab/instant_car')!.tier).toBe(3); // instant filtered when staff absent
+    expect(byPair.get('jne/reg')!.tier).toBe(3);
+    const auto = autoApplicableCandidates(ranked).map((c) => c.rate.courier_code);
+    expect(auto).toEqual(['gojek']);
+  });
+
+  it('instantAllowed defaults to true — 3-arg calls keep instant quotable', () => {
+    const ranked = rankFallbackCandidates(
+      [rate('grab', 'instant_car', 15000, 'instant', '1-2 hours')] as never,
+      PAIR,
+      'same_day'
+    );
+    expect(ranked[0].tier).toBe(1);
+  });
+
+  it('deferred=true ranks the same_day class ONLY — any non-same_day-class rate is tier 3', () => {
+    // Deferred orders book scheduled; an instant rate (even the same courier,
+    // a would-be tier-1 silent swap) can never serve it. Unknown type fails
+    // closed to tier 3 too.
+    const ranked = rankFallbackCandidates(
+      [
+        rate('grab', 'instant_car', 15000, 'instant', '1-2 hours'),
+        rate('gojek', 'sameday', 17000, 'same_day', '4-8 hours'),
+        rate('jne', 'reg', 9000, 'standard', '2 - 3 days'),
+        rate('sicepat', 'best', 8000, undefined),
+      ] as never,
+      { courierCode: 'grab', serviceCode: 'same_day', budget: 20000 },
+      'standard',
+      { deferred: true }
+    );
+    const byPair = new Map(ranked.map((c) => [`${c.rate.courier_code}/${c.rate.courier_service_code}`, c]));
+    expect(byPair.get('grab/instant_car')!.tier).toBe(3); // would be tier 1 pre-#251
+    expect(byPair.get('gojek/sameday')!.tier).toBe(2);
+    expect(byPair.get('jne/reg')!.tier).toBe(3);
+    expect(byPair.get('sicepat/best')!.tier).toBe(3); // absent type fail-closed
+    const auto = autoApplicableCandidates(ranked).map((c) => c.rate.courier_code);
+    expect(auto).toEqual(['gojek']);
+  });
+
+  it('deferred overrides the window base set entirely (window arg ignored for class law)', () => {
+    // Even under the restrictive instant window, deferred only admits
+    // same_day-class rates — the deferred flag wins.
+    const ranked = rankFallbackCandidates(
+      [
+        rate('gojek', 'instant', 14000, 'instant'),
+        rate('gojek', 'sameday', 15000, 'sameday'),
+      ] as never,
+      { courierCode: 'grab', serviceCode: 'same_day', budget: 20000 },
+      'instant',
+      { deferred: true, instantAllowed: true }
+    );
+    const tiers = new Map(ranked.map((c) => [c.rate.courier_service_code, c.tier]));
+    expect(tiers.get('instant')).toBe(3);
+    expect(tiers.get('sameday')).toBe(2);
+  });
+});
+
 describe('autoApplicableCandidates (#200 money model + A3)', () => {
   it('auto-applies only tier 1/2 within budget — never tier 3, never over budget', () => {
     const auto = autoApplicableCandidates(rankFallbackCandidates(LANE, SELECTED));
@@ -198,6 +285,10 @@ const ORDER_ROW = {
   shipping_service: 'same_day',
   shipping_cost: 23000,
   shipping_etd: '4-8 hours',
+  // Issue #251: both columns ride the fallback order select now. Defaults
+  // here keep the pre-#251 money/window behavior for the #200 tests.
+  shipping_subsidy_applied: null as number | null,
+  delivery_deferred: false as boolean | null,
   shipping_address: {
     recipient_name: 'Budi',
     phone: '081234567890',
@@ -253,6 +344,12 @@ function installSupabase(orderRow: unknown = ORDER_ROW, items: unknown[] = [
 describe('attemptCourierFallback (#200: re-quote, pick, book, notify)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    // #251: staffed-hours state — staffed by default so the #200 tests keep
+    // their pre-#251 tiering; individual #251 tests override.
+    mockGetShopSettings.mockResolvedValue({
+      openHour: 9, openMinute: 0, closeHour: 18, closeMinute: 0, workingDaysIso: [1, 2, 3, 4, 5, 6],
+    });
+    mockInstantAllowedNow.mockReturnValue(true);
     installSupabase();
     mockFetchRates.mockResolvedValue(LANE);
     mockCreateDraft.mockResolvedValue(undefined);
@@ -421,6 +518,76 @@ describe('attemptCourierFallback (#200: re-quote, pick, book, notify)', () => {
     expect(params.destinationLatitude).toBe(-6.26);
   });
 
+  // ---- #251: GROSS budget + staffed-hours/deferred threading ----
+
+  it('#251: fully-subsidized order budgets GROSS again (net 0 + applied 20000)', async () => {
+    // shipping_cost 0 with subsidy_applied 20000: the pre-#251 net budget (0)
+    // routed every candidate to the human alert; gross re-adds the committed
+    // subsidy so the instant swap auto-books again.
+    installSupabase({ ...ORDER_ROW, shipping_cost: 0, shipping_subsidy_applied: 20000 });
+    mockFetchRates.mockResolvedValue([
+      rate('grab', 'same_day', 23000, 'same_day'),
+      rate('gojek', 'instant', 20000, 'instant'),
+    ]);
+    const out = await attemptCourierFallback('order-1');
+    expect(out.kind).toBe('applied');
+    if (out.kind !== 'applied') return;
+    expect(out.applied.rate.price).toBe(20000);
+    expect(out.applied.rate.courier_code).toBe('gojek');
+  });
+
+  it('#251: subsidy_applied 0 keeps the old net budget — over-net candidate stays flagged, not booked', async () => {
+    installSupabase({ ...ORDER_ROW, shipping_subsidy_applied: 0 });
+    mockFetchRates.mockResolvedValue([
+      rate('grab', 'same_day', 23000, 'same_day'),
+      rate('gojek', 'instant', 24000, 'instant'), // Rp 1.000 above the net 23000
+    ]);
+    const out = await attemptCourierFallback('order-1');
+    expect(out.kind).toBe('no_candidates');
+    if (out.kind !== 'no_candidates') return;
+    expect(out.reason).toBe('no in-budget tier 1/2 alternative');
+    const gojek = out.ranked.find((c) => c.rate.courier_code === 'gojek')!;
+    expect(gojek.withinBudget).toBe(false);
+    expect(mockCreateDraft).not.toHaveBeenCalled();
+  });
+
+  it('#251: missing subsidy_applied (null) budgets net, same as pre-#251', async () => {
+    // ORDER_ROW ships shipping_subsidy_applied: null — LANE's grab/instant_car
+    // 20000 is within the net 23000 budget exactly as before.
+    const out = await attemptCourierFallback('order-1');
+    expect(out.kind).toBe('applied');
+    if (out.kind !== 'applied') return;
+    expect(out.applied.rate.courier_service_code).toBe('instant_car');
+  });
+
+  it('#251: deferred order re-quotes on the same_day class ONLY — instant candidate never auto-applied', async () => {
+    installSupabase({ ...ORDER_ROW, delivery_deferred: true });
+    mockFetchRates.mockResolvedValue([
+      rate('grab', 'same_day', 23000, 'same_day'),
+      rate('grab', 'instant_car', 20000, 'instant'), // tier 1 pre-#251, in budget
+      rate('gojek', 'sameday', 21000, 'same_day'),   // tier 2, in budget
+    ]);
+    const out = await attemptCourierFallback('order-1');
+    expect(out.kind).toBe('applied');
+    if (out.kind !== 'applied') return;
+    expect(out.applied.rate.courier_code).toBe('gojek');
+    expect(out.applied.rate.service_type).toBe('same_day');
+    expect(out.applied.tier).toBe(2);
+  });
+
+  it('#251: instantAllowedNow=false (staff absent) demotes instant rates — the applied swap is same_day', async () => {
+    mockInstantAllowedNow.mockReturnValue(false);
+    mockFetchRates.mockResolvedValue([
+      rate('grab', 'same_day', 23000, 'same_day'),
+      rate('grab', 'instant_car', 20000, 'instant'), // would win tier 1 when staffed
+      rate('gojek', 'sameday', 22000, 'same_day'),
+    ]);
+    const out = await attemptCourierFallback('order-1');
+    expect(out.kind).toBe('applied');
+    if (out.kind !== 'applied') return;
+    expect(out.applied.rate.service_type).toBe('same_day');
+  });
+
   // ---- #248 req 7: window-aware tier demotion ----
   it("#248: instant-window order demotes same_day candidates to tier 3 (never auto-applicable)", () => {
     // failed pair is grab/same_day; candidates EXCLUDE it (same-courier
@@ -471,6 +638,10 @@ describe('attemptCourierFallback — #248 window threading (integration)', () =>
   beforeEach(() => {
     vi.clearAllMocks();
     UPDATE_CALLS.length = 0;
+    mockGetShopSettings.mockResolvedValue({
+      openHour: 9, openMinute: 0, closeHour: 18, closeMinute: 0, workingDaysIso: [1, 2, 3, 4, 5, 6],
+    });
+    mockInstantAllowedNow.mockReturnValue(true);
   });
   function windowedChain(value: unknown, error: unknown = null) {
     const c = Object.assign(Promise.resolve({ data: value, error }), {

@@ -310,7 +310,15 @@ const multiRateJson = () => ({
 
 function windowHarness(opts: {
   defaultValues?: Partial<TForm>;
-  windowState: { window: DeliveryWindow; pastCutoff: boolean } | null;
+  // issue #251: filter law keys on instantAllowed; deferred/promiseText are
+  // badge-copy ride-alongs (optional downstream).
+  windowState: {
+    window: DeliveryWindow;
+    pastCutoff: boolean;
+    instantAllowed: boolean;
+    deferred?: boolean;
+    promiseText?: string;
+  } | null;
   onRequireMap?: () => void;
   onWindowRetry?: () => void;
 }) {
@@ -345,7 +353,7 @@ describe("useCheckoutShipping — #248 window filtering", () => {
     // instant window: jne regular + same_day drop -> only grab instant survives
     const result = windowHarness({
       defaultValues: { lat: -6.2, lng: 106.8, postalCode: "" },
-      windowState: { window: "instant", pastCutoff: false },
+      windowState: { window: "instant", pastCutoff: false, instantAllowed: true },
     });
     // geo watch effect quotes on mount
     await settleDebounce();
@@ -371,7 +379,7 @@ describe("useCheckoutShipping — #248 window filtering", () => {
     });
     const r2 = windowHarness({
       defaultValues: { lat: -6.2, lng: 106.8, postalCode: "" },
-      windowState: { window: "instant", pastCutoff: false },
+      windowState: { window: "instant", pastCutoff: false, instantAllowed: true },
     });
     await settleDebounce();
     await waitFor(() => expect(r2.current.shippingError).toBe(
@@ -381,14 +389,17 @@ describe("useCheckoutShipping — #248 window filtering", () => {
     expect(r2.current.selectedShipping).toBeNull();
   });
 
-  it("partial drop (cutoff crossing): selected same_day row filtered out, list non-empty -> hook returns list WITHOUT it", async () => {
-    // spec req 2: 'no new code needed, but hook tests must cover it' — the
-    // void itself is ShippingSelector's existing selection-sync effect; the
-    // seam under test is the hook-RETURNED list after windowState flips.
+  // issue #251 class law: the filter keys on instantAllowed ONLY — pastCutoff
+  // no longer drops same_day rows (they stay quotable, badged deferred, and
+  // the server accepts them with delivery_deferred=true). Partial drop is now
+  // proven by toggling instantAllowed via rerender: instant rows drop, the
+  // same_day row survives.
+  it("partial drop via instantAllowed:false: instant rows filtered out, same_day row SURVIVES (rerender re-filters)", async () => {
     mockFetch.mockResolvedValue(multiRateJson());
     const cart = [cartItem()]; // stable ref — a fresh array per render spins the watch effect
+    type Ws = { window: DeliveryWindow; pastCutoff: boolean; instantAllowed: boolean };
     const { result, rerender } = renderHook(
-      ({ ws }) => {
+      ({ ws }: { ws: Ws }) => {
         const form = useForm<TForm>({
           defaultValues: {
             fullName: "", phone: "", fulfillmentMethod: "delivery",
@@ -407,25 +418,42 @@ describe("useCheckoutShipping — #248 window filtering", () => {
         });
         return api;
       },
-      { initialProps: { ws: { window: "same_day", pastCutoff: false } as { window: DeliveryWindow; pastCutoff: boolean } } }
+      { initialProps: { ws: { window: "same_day", pastCutoff: true, instantAllowed: true } } }
     );
     await settleDebounce();
-    await waitFor(() => expect(result.current.shippingRates.length).toBe(2)); // jne regular drops; grab same_day + grab instant stay
+    await waitFor(() => expect(result.current.shippingRates.length).toBe(2)); // jne regular drops; grab same_day + grab instant stay (even past cutoff)
     expect(result.current.shippingRates.map((r) => r.serviceType).sort()).toEqual(["instant", "same_day"]);
 
-    // cutoff crosses: same_day class drops, instant survives (partial drop)
-    rerender({ ws: { window: "same_day", pastCutoff: true } });
+    // staffed hours end: instantAllowed flips false -> instant class drops,
+    // same_day row NEVER drops (the deferred vehicle stays quotable)
+    rerender({ ws: { window: "same_day", pastCutoff: true, instantAllowed: false } });
     await waitFor(() => expect(result.current.shippingRates.length).toBe(1));
-    expect(result.current.shippingRates[0].serviceType).toBe("instant");
-    // the previously-selectable same_day code is GONE from the returned seam
-    expect(result.current.shippingRates.some((r) => r.raw?.courier_service_code === "same_day")).toBe(false);
+    expect(result.current.shippingRates[0].serviceType).toBe("same_day");
+    // the instant code is GONE from the returned seam
+    expect(result.current.shippingRates.some((r) => r.raw?.courier_service_code === "instant")).toBe(false);
+
+    // and back: re-allowing instant re-filters the other way (no stale list)
+    rerender({ ws: { window: "same_day", pastCutoff: true, instantAllowed: true } });
+    await waitFor(() => expect(result.current.shippingRates.length).toBe(2));
+  });
+  it("pastCutoff alone (instantAllowed still true) drops NOTHING from a same_day-window cart", async () => {
+    // #248's "cutoff crossing drops same_day" is DELETED by #251 — pin the new
+    // law so a regression to pastCutoff-keyed filtering cannot sneak back in.
+    mockFetch.mockResolvedValue(multiRateJson());
+    const result = windowHarness({
+      defaultValues: { lat: -6.2, lng: 106.8, postalCode: "" },
+      windowState: { window: "same_day", pastCutoff: true, instantAllowed: true },
+    });
+    await settleDebounce();
+    await waitFor(() => expect(result.current.shippingRates.length).toBe(2));
+    expect(result.current.shippingRates.map((r) => r.serviceType).sort()).toEqual(["instant", "same_day"]);
   });
   it("postal-only destination with restricted window -> skip quote, geo copy, onRequireMap fired, no stale rates", async () => {
     const onRequireMap = vi.fn();
     mockFetch.mockResolvedValue(multiRateJson());
     const result = windowHarness({
       defaultValues: { postalCode: "40115" },
-      windowState: { window: "same_day", pastCutoff: false },
+      windowState: { window: "same_day", pastCutoff: false, instantAllowed: true },
       onRequireMap,
     });
     await settleDebounce();
@@ -440,7 +468,7 @@ describe("useCheckoutShipping — #248 window filtering", () => {
     mockFetch.mockResolvedValue(multiRateJson());
     const result = windowHarness({
       defaultValues: { lat: -6.2, lng: 106.8, postalCode: "" },
-      windowState: { window: "same_day", pastCutoff: false },
+      windowState: { window: "same_day", pastCutoff: false, instantAllowed: true },
     });
     await settleDebounce();
     await waitFor(() => expect(mockFetch).toHaveBeenCalled());
@@ -482,7 +510,7 @@ describe("useCheckoutShipping — #248 window filtering", () => {
     mockFetch.mockClear();
     const r2 = windowHarness({
       defaultValues: { lat: -6.2, lng: 106.8, postalCode: "" },
-      windowState: { window: "same_day", pastCutoff: false },
+      windowState: { window: "same_day", pastCutoff: false, instantAllowed: true },
       onWindowRetry,
     });
     await settleDebounce();

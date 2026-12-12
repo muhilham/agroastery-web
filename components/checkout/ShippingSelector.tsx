@@ -24,12 +24,20 @@ interface ShippingSelectorProps {
   /** #248 req 8: restricted-cart cutoff banner copy (times sourced from the
    * delivery-window endpoint's server fields — never a NEXT_PUBLIC mirror). */
   windowBanner?: string | null;
-  /** #248 req 6: past-cutoff disclosure inputs (all server-computed). */
+  /** #248 req 6 + #251: past-cutoff / deferred disclosure inputs (all
+   * server-computed). */
   cutoff?: {
     pastCutoff: boolean;
     pickupIsTomorrow: boolean;
     morningPickupHour: number;
     morningPickupMinute: number;
+    /** Issue #251: row-level deferred state from the delivery-window endpoint
+     * (same_day-window cart outside dispatch hours). */
+    deferred?: boolean;
+    /** Server-computed promise text ("Dikirim besok pagi, tiba ±9–12") — the
+     * deferred badge copy; the old hardcoded Besok/Senin label is gone for
+     * deferred rows. */
+    promiseText?: string | null;
   } | null;
 }
 
@@ -98,20 +106,29 @@ export default function ShippingSelector({
     }
   }, [sortedRates, selectedShipping, onSelect]);
 
-  // #248 req 6: past-cutoff same-day disclosure. Gate is the CONJUNCTION —
+  // #248 req 6 + issue #251: same-day disclosure. Gate is the CONJUNCTION —
   // courier ∈ {grab, gojek} AND classifyServiceClass(serviceType) === same_day.
   // classifyServiceClass (service_type), NOT isSameDayCourier (code match):
   // a grab rate coded `instant` but typed `same_day` (or vice versa) would get
-  // a false label from code matching. Instant/Lalamove never get it — they run
-  // 24/7. "Besok pagi" vs "Senin pagi" comes from pickupIsTomorrow (server
-  // day-math incl. the Sat skip) — no client date math.
+  // a false label from code matching. Instant/Lalamove never get it.
+  //
+  // Issue #251 re-gate: `pastCutoff || deferred` — a pre-open or weekend
+  // deferred order is NOT past cutoff, so gating on pastCutoff alone left
+  // those rows badge-less. Copy source splits by tier: a DEFERRED row shows
+  // the server-computed promise text (no hardcoded Besok/Senin label — a
+  // Friday-night order with the weekend closed must not say "besok"); a
+  // standard-window cart past cutoff keeps today's "Besok pagi (hh:mm)"
+  // disclosure (checkout-window-gates.test.tsx pins it — non-deferred flows
+  // are untouched).
   const cutoffDisclosure = (rate: NormalizedRate): string | null => {
-    if (!cutoff || !cutoff.pastCutoff) return null;
+    if (!cutoff) return null;
     // single source of truth: the unit-tested helper (deliveryWindow
     // .test.ts locks courier-agnostic-vs-label conjunctions) — re-inlining
     // the two clauses here made them mutation-invisible in this component
     if (!isSameDayWindowRate({ ...rate.raw, serviceType: rate.serviceType }))
       return null;
+    if (cutoff.deferred && cutoff.promiseText) return cutoff.promiseText;
+    if (!cutoff.pastCutoff) return null;
     const hh = String(cutoff.morningPickupHour).padStart(2, "0");
     const mm = String(cutoff.morningPickupMinute).padStart(2, "0");
     return `${cutoff.pickupIsTomorrow ? "Besok pagi" : "Senin pagi"} (${hh}:${mm})`;

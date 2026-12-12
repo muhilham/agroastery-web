@@ -13,7 +13,15 @@ import {
   DELIVERY_WINDOW_GEO_COPY,
   type DeliveryWindow,
 } from "@/lib/shipping/deliveryWindow";
-import { wibNow, isTimePastCutoff } from "@/lib/biteship/scheduledDelivery";
+import { wibNow, isTimePastCutoff, calculateNextMorningPickup } from "@/lib/biteship/scheduledDelivery";
+import {
+  getShopSettings,
+  dispatchNowEligible,
+  instantAllowedNow,
+  promiseText,
+  DEFAULT_SHOP_SETTINGS,
+} from "@/lib/shop/settings";
+import { orderSubsidyMax, netShipping } from "@/lib/shipping/subsidy";
 import { buildQuoteItems, CHECKOUT_COURIERS_POSTAL, CHECKOUT_COURIERS_GEO, checkoutOriginGeo, checkoutOriginPostal } from "@/lib/checkout/shippingQuote";
 import { fetchBiteshipRates, findRateMatch } from "@/lib/biteship/rates";
 import { validateStockAvailability, decrementStock } from "@/lib/checkout/stockValidation";
@@ -81,7 +89,7 @@ export async function POST(request: NextRequest) {
     const [{ data: dbProducts, error: productsError }, { data: dbOptionValues }, globalDiscounts, allProductDiscounts] = await Promise.all([
       admin
         .from("products")
-        .select("id, name, is_global, is_global_discountable, delivery_window")
+        .select("id, name, is_global, is_global_discountable, delivery_window, shipping_subsidy")
         .in("id", productIds),
       admin
         .from("product_variant_option_values")
@@ -199,6 +207,10 @@ export async function POST(request: NextRequest) {
 
     let shippingCost = data.shippingCost;
     let shippingEtd: string | null = data.shippingEtd ?? null;
+    // Issue #251: order-level deferred flag + the applied subsidy (net math
+    // below). Pickup carts keep both at their zero defaults.
+    let orderDeferred = false;
+    let subsidyApplied = 0;
 
     const isBiteshipDelivery =
       data.fulfillmentMethod === "delivery" &&
@@ -293,36 +305,61 @@ export async function POST(request: NextRequest) {
           { status: 409 }
         );
       }
-      // ---- #248 req 4: delivery-window enforcement (server-authoritative) ----
+      // Issue #251: staffed-hours predicates from shop_settings (one fallback
+      // ladder inside getShopSettings — read error/malformed → shipped defaults).
+      // Read ONLY when a restricted window can consume it (standard-window
+      // carts never defer and their subsidy math needs no settings) — one
+      // admin roundtrip saved on the majority checkout path.
+      const settings =
+        cartWindow !== "standard" ? await getShopSettings() : DEFAULT_SHOP_SETTINGS;
+      // ---- #248 req 4 + issue #251: delivery-window enforcement (server-authoritative) ----
       if (cartWindow !== "standard") {
         const wib = wibNow();
         const serverPastCutoff = isTimePastCutoff(wib.getHours(), wib.getMinutes());
-        // Restricted window + same-day class past cutoff -> terminal (the
-        // client normally drops these rows; this is the bypass gate). "Same-day
-        // class" = classifyServiceClass(service_type) === "same_day" (spec's
-        // definition for reqs 2/4) — courier-agnostic, NOT req 6's label
-        // conjunction (isSameDayWindowRate), so a lalamove/sameday-typed row
-        // past cutoff gets the actionable CUTOFF_PASSED banner instead of a
-        // generic stale-selection 400. Checked BEFORE the allowed-set test.
-        if (serverPastCutoff && classifyServiceClass(match.service_type) === "same_day") {
-          return NextResponse.json(
-            { error: "Batas order same-day sudah lewat untuk produk ini", code: "CUTOFF_PASSED" },
-            { status: 400 }
-          );
-        }
-        // Selected pair must be in the allowed class set. Predicate on
-        // match.service_type via classifyServiceClass (NOT code matching -
+        // Issue #251: the old CUTOFF_PASSED refusal is DELETED — a same_day-
+        // class selection outside dispatch hours is ACCEPTED (200) with
+        // delivery_deferred=true (see below); temporal state never 400s. The
+        // only remaining 400 is fail-closed on WINDOW MEMBERSHIP:
+        // allowedClassesForCart(cartWindow, instantAllowed) — `same_day` is
+        // never removed, only `instant` filters out when staff are absent, so
+        // `regular` on a same_day cart (and any row on an instant-only cart
+        // outside staffed hours) still 400s COURIER_NOT_ALLOWED. Predicate on
+        // match.service_type via classifyServiceClass (NOT code matching —
         // that is draft-path-only per req 5); absent/unknown -> regular ->
         // disallowed (fail-closed).
-        const allowed = allowedClassesForCart(cartWindow, serverPastCutoff);
+        const serverInstantAllowed = instantAllowedNow(settings, wib);
+        const serverDispatchNow = dispatchNowEligible(settings, wib, serverPastCutoff);
+        const allowed = allowedClassesForCart(cartWindow, serverInstantAllowed);
         if (!allowed.includes(classifyServiceClass(match.service_type))) {
           return NextResponse.json(
             { error: "Pilihan pengiriman tidak sesuai jendela produk", code: "COURIER_NOT_ALLOWED" },
             { status: 400 }
           );
         }
+        // Order-level deferred (issue #251 §1, SELECTION-based tier): the
+        // persisted flag keys on the SELECTED class being same_day — a 17:00
+        // order that picked instant (staffed until close) dispatches live and
+        // must NOT persist the flag (the booking path would otherwise try to
+        // schedule an unschedulable instant courier and the promise would
+        // lie about a live delivery).
+        orderDeferred =
+          classifyServiceClass(match.service_type) === "same_day" && !serverDispatchNow;
       }
       shippingCost = match.price;
+
+      // ---- Issue #251 §2: product shipping subsidy (flat per order) ----
+      // Rate revalidation above compared GROSS (the client submits gross; its
+      // own subsidyApplied echo is advisory only) — the discount happens AFTER
+      // match.price is verified, here. Downstream money (total, insert,
+      // Jubelio payload, email) is net by construction; courierFallback
+      // re-adds `applied` for its repricing budget. Pickup carts never reach
+      // this branch and keep their zero defaults.
+      const subsidyMax = orderSubsidyMax(
+        (dbProducts ?? []).map((p) => ({
+          shipping_subsidy: (p as { shipping_subsidy?: number | null }).shipping_subsidy ?? null,
+        }))
+      );
+      ({ net: shippingCost, applied: subsidyApplied } = netShipping(match.price, subsidyMax));
 
       // Persist the server-verified ETD too: shipping_etd feeds the buyer-facing
       // ETA (orders page, Biteship draft), so it must not come from the client.
@@ -332,6 +369,23 @@ export async function POST(request: NextRequest) {
           ? `${match.shipment_duration_range} ${match.shipment_duration_unit ?? ""}`.trim()
           : null);
       shippingEtd = serverEtd ?? data.shippingEtd ?? null;
+
+      // Deferred promise text OVERWRITES the courier ETD (issue #251): a
+      // deferred order's buyer-facing promise is the next-working-morning
+      // text, not the courier's duration label. Computed from live settings
+      // at ORDER time (k≥1 — never same-day); the booking path re-evaluates
+      // at PAYMENT time and rewrites shipping_etd when a late payer crossed
+      // the deadline, so the stored text degrades honestly.
+      if (orderDeferred) {
+        const nowWib = wibNow();
+        const pickup = calculateNextMorningPickup(
+          nowWib,
+          settings.workingDaysIso,
+          settings.openHour,
+          settings.openMinute
+        );
+        shippingEtd = promiseText(settings, pickup, nowWib);
+      }
     }
 
     // Idempotency: if this key was already used, return the existing order (no double-deduction)
@@ -403,6 +457,8 @@ export async function POST(request: NextRequest) {
           shipping_service: data.shippingService ?? null,
           shipping_cost: shippingCost,
           shipping_etd: shippingEtd,
+          delivery_deferred: orderDeferred,
+          shipping_subsidy_applied: subsidyApplied,
           payment_status: "unpaid",
           subtotal,
           total,
@@ -547,12 +603,20 @@ export async function POST(request: NextRequest) {
       },
       shippingCourier: data.shippingCourier ?? null,
       shippingService: data.shippingService ?? null,
+      // Issue #251: ops must be able to tell a deferred 03:00 order from a
+      // live one — the promise text renders as its own Telegram line.
+      shippingEtd: orderDeferred ? shippingEtd : null,
     });
 
     return NextResponse.json({
       orderId: order.id,
       orderNumber,
       total,
+      // Issue #251: success stays a bare 200 (status unchanged) — the body
+      // gains the deferred state so the client page can reflect the promise.
+      deferred: orderDeferred,
+      promiseText: orderDeferred ? shippingEtd : null,
+      subsidyApplied,
     });
   } catch (error) {
     console.error("Checkout error:", error);
