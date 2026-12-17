@@ -276,15 +276,19 @@ export function productFaqs(
 
   faqs.push({
     question: `Apakah ${product.name} dikirim ke luar kota?`,
-    // Issue #258: the shipping answer must match what checkout honors. Bean
-    // packs ship nationwide; an RTD same_day product is restricted to
-    // Instan/Same-day couriers inside their coverage zone (see
-    // DELIVERY_WINDOW_GEO_COPY) and defers to the next morning outside the
-    // staffed window — the old ungated "biji kopi ... seluruh Indonesia"
-    // answer was quoted verbatim by AI engines and set up a checkout wall.
+    // Issue #258: the shipping answer must match what checkout honors and
+    // name the right OBJECT. Bean packs ship nationwide; an RTD same_day
+    // product is restricted to Instan/Same-day couriers inside their
+    // coverage zone (see DELIVERY_WINDOW_GEO_COPY) and defers to the next
+    // morning outside the staffed window. Review-pass MED: the bean wording
+    // used to be the DEFAULT — merch/tumbler PDPs (unit 'pcs') also claimed
+    // "biji kopi", so the non-RTD branch splits on isBeansProduct and
+    // merch gets a neutral object-free answer.
     answer: rtd
       ? `Ya, ${product.name} dikirim lewat kurir Instan/Same-day di area yang terjangkau — pilihan kurir dan ongkirnya terlihat di checkout setelah lokasi ditandai di peta, atau pilih Ambil Sendiri. Pesanan di luar jam operasional dikirim pagi hari berikutnya.`
-      : "Ya, Agroastery mengirim biji kopi ke seluruh Indonesia lewat kurir yang tersedia di checkout. Pesanan mulai diproses setelah pembayaran berhasil.",
+      : isBeansProduct(product)
+        ? "Ya, Agroastery mengirim biji kopi ke seluruh Indonesia lewat kurir yang tersedia di checkout. Pesanan mulai diproses setelah pembayaran berhasil."
+        : "Ya, dikirim ke seluruh Indonesia lewat kurir pilihan di checkout. Pesanan mulai diproses setelah pembayaran berhasil.",
   });
 
   if (isBeansProduct(product)) {

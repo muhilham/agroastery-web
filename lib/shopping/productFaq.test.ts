@@ -342,4 +342,24 @@ describe("productFaqs — RTD bottle type gate (issue #258)", () => {
       "Ya, Agroastery mengirim biji kopi ke seluruh Indonesia lewat kurir yang tersedia di checkout. Pesanan mulai diproses setelah pembayaran berhasil."
     );
   });
+
+  // Review-pass MED: the bean wording was the shipping DEFAULT — every
+  // non-RTD product (merch tumblers, drippers: unit 'pcs') claimed
+  // "biji kopi" on its PDP, reproduced verbatim by AI engines. Non-RTD
+  // non-bean products get an object-free nationwide answer instead.
+  it("merch PDPs never claim 'biji kopi' — neutral nationwide answer", () => {
+    const merchFixture = {
+      name: "AGR OVERSIZE OFFICIAL MERCH",
+      description: "<p>Kaos oversized cotton combed 24s, sablon plastisol.</p>",
+      product_options: null,
+      product_variants: [
+        { id: "m1", price: 150000, stock_quantity: 10, is_active: true, product_variant_option_values: null },
+      ],
+    };
+    const ship = productFaqs(merchFixture).find((f) => /dikirim ke luar kota/.test(f.question));
+    expect(ship).toBeDefined();
+    expect(ship!.answer).not.toContain("biji kopi");
+    expect(ship!.answer).toContain("seluruh Indonesia");
+    expect(ship!.answer).toContain("kurir pilihan di checkout");
+  });
 });
