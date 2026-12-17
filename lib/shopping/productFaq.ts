@@ -237,6 +237,7 @@ export function productFaqs(
   const faqs: ProductFaq[] = [];
   const anchor = priceAnchor(packs);
   const liquid = isLiquidProduct(product);
+  const beanTruth = !liquid && isBeansProduct(product);
   const zoneRestricted = isZoneRestrictedProduct(product);
   // Intent: substitution/recommendation query for the milk-menu category.
   // milkMenuMatch guards against asserting a composition the product doesn't
@@ -315,7 +316,7 @@ export function productFaqs(
   // Gram-per-porsi is a claim ONLY true for roasted beans — the live catalog
   // (sitemap 2026-10-29) also sells merch, Waterworks additives, and liquid
   // espresso; answering "18 g per shot" for a tumbler would be fabricated.
-  if (isBeansProduct(product)) {
+  if (beanTruth) {
     faqs.push({
       question: `Berapa gram per porsi ${product.name}?`,
       answer: "Untuk espresso, satu shot memakai 18 g biji kopi; untuk es kopi susu satu sajian sekitar 18-20 g. Satu kilogram beans menghasilkan ±50-55 sajian espresso.",
@@ -362,12 +363,12 @@ export function productFaqs(
     // splits on isBeansProduct and liquids/merch get an object-free answer.
     answer: zoneRestricted
       ? `Ya, ${product.name} dikirim lewat kurir Instan/Same-day di area yang terjangkau — pilihan kurir dan ongkirnya terlihat di checkout setelah lokasi ditandai di peta, atau pilih Ambil Sendiri. Pesanan di luar jam operasional dikirim pagi hari berikutnya.`
-      : isBeansProduct(product)
+      : beanTruth
         ? "Ya, Agroastery mengirim biji kopi ke seluruh Indonesia lewat kurir yang tersedia di checkout. Pesanan mulai diproses setelah pembayaran berhasil."
         : "Ya, dikirim ke seluruh Indonesia lewat kurir pilihan di checkout. Pesanan mulai diproses setelah pembayaran berhasil.",
   });
 
-  if (isBeansProduct(product)) {
+  if (beanTruth) {
     faqs.push({
       question: `Berapa lama resting period ${product.name}?`,
       answer: "Kopi kami optimal diseduh setelah 7-14 hari post-roast. Detail tanggal sangrai tercantum pada kemasan setiap pack.",

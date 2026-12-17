@@ -459,4 +459,28 @@ describe("productFaqs — RTD default FAQs keep FAQPage eligible (issue #258 F-B
     };
     expect(productFaqs(liquidStandard).some((f) => /bisa dikirim hari ini/.test(f.question))).toBe(false);
   });
+
+  // R1 (review pass 5, #259): the copy heuristics (gram-per-porsi, resting,
+  // "biji kopi" object) gate on isBeansProduct's NAME/DESC grep — a liquid
+  // whose copy carries bean words with no deny-list token slipped through
+  // all three ("18 g biji kopi", "7-14 hari", "mengirim biji kopi...").
+  // beanTruth = !liquid && isBeansProduct closes the third gate.
+  it("liquid with bean-ish copy NEVER gets bean claims (gram/resting/biji-kopi)", () => {
+    const liquidBeanWords = {
+      name: "ESPRESSO PEKAT ARABICA ROBUSTA",
+      description: "<p>Espresso pekat dari biji arabica dan robusta pilihan, siap minum.</p>",
+      unit: "ml",
+      delivery_window: "standard" as const,
+      product_options: null,
+      product_variants: [
+        { id: "lq1", price: 95000, stock_quantity: 10, is_active: true, product_variant_option_values: null },
+      ],
+    };
+    const faqs = productFaqs(liquidBeanWords);
+    expect(faqs.some((f) => /gram per porsi/.test(f.question))).toBe(false);
+    expect(faqs.some((f) => /resting period/.test(f.question))).toBe(false);
+    const ship = faqs.find((f) => /dikirim ke luar kota/.test(f.question));
+    expect(ship!.answer).not.toContain("biji kopi");
+    expect(ship!.answer).toContain("seluruh Indonesia");
+  });
 });
