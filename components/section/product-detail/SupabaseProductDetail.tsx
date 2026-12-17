@@ -40,10 +40,11 @@ type Props = {
    */
   aggregateSoldCount?: number | null;
   /**
-   * #248 req 8: same-day cutoff wall-clock (server env, passed from the RSC
-   * page — the client component never imports scheduledDelivery.ts).
+   * #248 req 8 / issue #258: the RESOLVED same-day banner promise, computed
+   * in the RSC from the same predicates checkout enforces (working day,
+   * staffed hours, cutoff env). `null` when the product isn't same_day.
    */
-  samedayCutoff?: { hour: number; minute: number } | null;
+  sameDayPromise?: string | null;
   /**
    * Intent-first FAQ list (issue #235). Rendered visibly AND mirrored into the
    * FAQPage JSON-LD by page.tsx from the SAME array — Google parity rule.
@@ -51,7 +52,7 @@ type Props = {
   faqs?: { question: string; answer: string }[];
 };
 
-const SupabaseProductDetail = ({ product, initialSelection, aggregateSoldCount = null, faqs = [], samedayCutoff = null }: Props) => {
+const SupabaseProductDetail = ({ product, initialSelection, aggregateSoldCount = null, faqs = [], sameDayPromise = null }: Props) => {
   const router = useRouter();
   const OPTIONS: EmblaOptionsType = {};
   const { addToCart } = useCart();
@@ -124,6 +125,16 @@ const SupabaseProductDetail = ({ product, initialSelection, aggregateSoldCount =
     : getMinPrice(activeVariants);
   const originalPrice = matchedVariant?.price ?? getMinOriginalPrice(activeVariants);
   const hasDiscount = unitPrice < originalPrice;
+  // Issue #258: an unlabeled perpetual strike erodes the anchor — name the
+  // reason ("−11%") derived from the actual prices, never hardcoded.
+  const discountPercent =
+    hasDiscount && originalPrice > 0
+      ? Math.round(((originalPrice - unitPrice) / originalPrice) * 100)
+      : 0;
+  // Issue #258: the fleet's only shipping subsidy must be visible BEFORE the
+  // decision, not discovered at checkout — same vocabulary ShippingSelector
+  // (#255) uses at checkout ("Diskon ongkir").
+  const subsidyMax = product.shipping_subsidy ?? 0;
   const inStock = matchedVariant ? matchedVariant.stock_quantity > 0 : false;
   const subtotal = unitPrice * qty;
 
@@ -213,7 +224,27 @@ const SupabaseProductDetail = ({ product, initialSelection, aggregateSoldCount =
                   {numberToIdr({ nominal: originalPrice })}
                 </span>
               )}
+              {hasDiscount && discountPercent > 0 && (
+                <span
+                  data-testid="discount-badge"
+                  className="px-2 py-0.5 bg-primary/10 rounded-full text-[11px] tablet:text-xs text-primary font-medium tracking-wide"
+                >
+                  −{discountPercent}%
+                </span>
+              )}
             </div>
+            {/* Issue #258: surface the shipping subsidy on the PDP (the value
+                used to surface only at checkout, after the decision). */}
+            {subsidyMax > 0 && (
+              <div className="inline-block self-start px-2 py-0.5 bg-green-500/10 border border-green-500/30 rounded-full">
+                <span
+                  data-testid="subsidy-badge"
+                  className="text-[11px] tablet:text-xs text-green-400 font-medium tracking-wide"
+                >
+                  Diskon ongkir s.d. {numberToIdr({ nominal: subsidyMax })}
+                </span>
+              </div>
+            )}
             {/* Sold-count badge: aggregate (all channels) when available; legacy web-only fallback */}
             {(showAllChannelBadge || product.total_sold_count > 0) && (
               <span className="inline-block px-2 py-0.5 bg-primary/10 rounded-full mb-4">
@@ -230,14 +261,17 @@ const SupabaseProductDetail = ({ product, initialSelection, aggregateSoldCount =
                 </span>
               </div>
             )}
-            {product.delivery_window === "same_day" && samedayCutoff && (
-              <div className="inline-block px-2 py-0.5 bg-amber-500/10 border border-amber-500/30 rounded-full mb-4">
+            {product.delivery_window === "same_day" && sameDayPromise && (
+              <div className="inline-block self-start px-2 py-0.5 bg-amber-500/10 border border-amber-500/30 rounded-full mb-4">
                 <span className="text-[11px] tablet:text-xs text-amber-300 font-medium tracking-wide">
-                  Harus tiba hari ini — pesan sebelum {samedayCutoff.hour}:{String(samedayCutoff.minute).padStart(2, "0")} WIB untuk same-day
+                  {sameDayPromise}
                 </span>
               </div>
             )}
-            <h1 className="text-primary text-sm tablet:text-base desktop:text-2xl tracking-widest font-normal uppercase leading-snug">
+            {/* Issue #258: the product name leads the buy-box hierarchy on
+                mobile (marketplace norm) — it used to render 14px/400 below
+                an 18px/800 price. */}
+            <h1 className="text-primary text-lg tablet:text-xl desktop:text-2xl tracking-widest font-medium uppercase leading-snug">
               {product.name}
               {variantDescription ? ` | ${variantDescription}` : ""}
             </h1>
@@ -435,6 +469,30 @@ const SupabaseProductDetail = ({ product, initialSelection, aggregateSoldCount =
         {/* Mobile floating bar */}
         <div className="fixed bottom-0 w-full left-0 desktop:hidden bg-black/95 backdrop-blur-sm flex gap-2 z-40 px-4 pb-safe-bottom items-center py-3 border-t border-white/10"
           style={{ paddingBottom: "max(0.75rem, env(safe-area-inset-bottom))" }}>
+          {/* Issue #258: the ONLY qty stepper used to live in the desktop
+              sidebar — mobile buyers had to re-tap "add" for every bottle.
+              Same qty state + stock cap as the desktop stepper. */}
+          <div className="inline-flex shrink-0 items-center gap-2">
+            <button
+              className="rounded-full border border-primary w-9 h-9 flex items-center justify-center text-secondary disabled:opacity-40"
+              onClick={() => setQty((q) => Math.max(1, q - 1))}
+              disabled={qty <= 1}
+              aria-label="Kurangi jumlah"
+            >
+              <Minus className="w-4 h-4" />
+            </button>
+            <span className="font-semibold text-secondary text-base min-w-6 text-center" aria-label="Jumlah">
+              {qty}
+            </span>
+            <button
+              className="rounded-full border border-primary w-9 h-9 flex items-center justify-center text-secondary disabled:opacity-40"
+              onClick={() => setQty((q) => q + 1)}
+              disabled={matchedVariant ? qty >= matchedVariant.stock_quantity : false}
+              aria-label="Tambah jumlah"
+            >
+              <Plus className="w-4 h-4" />
+            </button>
+          </div>
           <Button
             className="flex-1 h-11 flex items-center gap-1.5 text-sm"
             disabled={!matchedVariant || !inStock || isAddingToCart}

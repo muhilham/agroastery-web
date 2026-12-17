@@ -148,6 +148,21 @@ export function isBeansProduct(product: {
 }
 
 /**
+ * Ready-to-drink / non-bean physical product (issue #258): the live catalog
+ * sells bean packs (unit kg/g) AND RTD bottles (unit 'ml', delivery_window
+ * same_day/instant). Bean-only FAQ claims (milk-menu blend pitch, nationwide
+ * bean shipping, gram-per-porsi, resting) must never render on a bottle page.
+ */
+export function isRtdProduct(product: {
+  unit?: string | null;
+  delivery_window?: string | null;
+}): boolean {
+  const unit = (product.unit ?? "").toLowerCase();
+  const window = product.delivery_window ?? "standard";
+  return unit === "ml" || window === "same_day" || window === "instant";
+}
+
+/**
  * The single source of truth for the PDP FAQ block (visible DOM + JSON-LD).
  * Intent questions ("kopi apa yang cocok untuk es kopi susu ekonomis?") come
  * first — they are what users type and what AI engines quote — followed by
@@ -159,6 +174,8 @@ export function productFaqs(
   product: {
     name: string;
     description?: string | null;
+    unit?: string | null;
+    delivery_window?: string | null;
     product_options?: { name: string; product_option_values?: { id: string; value: string }[] }[] | null;
     product_variants?: {
       price: number;
@@ -172,14 +189,14 @@ export function productFaqs(
 ): ProductFaq[] {
   const faqs: ProductFaq[] = [];
   const anchor = priceAnchor(packs);
-
+  const rtd = isRtdProduct(product);
   // Intent: substitution/recommendation query for the milk-menu category.
   // milkMenuMatch guards against asserting a composition the product doesn't
   // offer (single-species "Kopi Susu Ekonomis" products exist live) and
   // derives the ratio sentence from the product itself — never hardcoded, so
   // sibling blends (20/80, 70/30, ES46 40/60) sharing this builder stay true.
   const milk = milkMenuMatch(product);
-  if (milk.fires) {
+  if (!rtd && milk.fires) {
     faqs.push({
       question: "Kopi apa yang cocok untuk es kopi susu ekonomis?",
       answer: `${product.name} adalah ${milk.ratioSentence} yang dirancang untuk menu es kopi susu: karakter robusta membuat rasa kopi tetap terasa setelah dicampur susu dan gula aren, sementara arabica menjaga profil tetap halus. Blend seperti ini adalah basis menu kopi susu paling umum di cafe.`,
@@ -259,7 +276,15 @@ export function productFaqs(
 
   faqs.push({
     question: `Apakah ${product.name} dikirim ke luar kota?`,
-    answer: "Ya, Agroastery mengirim biji kopi ke seluruh Indonesia lewat kurir yang tersedia di checkout. Pesanan mulai diproses setelah pembayaran berhasil.",
+    // Issue #258: the shipping answer must match what checkout honors. Bean
+    // packs ship nationwide; an RTD same_day product is restricted to
+    // Instan/Same-day couriers inside their coverage zone (see
+    // DELIVERY_WINDOW_GEO_COPY) and defers to the next morning outside the
+    // staffed window — the old ungated "biji kopi ... seluruh Indonesia"
+    // answer was quoted verbatim by AI engines and set up a checkout wall.
+    answer: rtd
+      ? `Ya, ${product.name} dikirim lewat kurir Instan/Same-day di area yang terjangkau — pilihan kurir dan ongkirnya terlihat di checkout setelah lokasi ditandai di peta, atau pilih Ambil Sendiri. Pesanan di luar jam operasional dikirim pagi hari berikutnya.`
+      : "Ya, Agroastery mengirim biji kopi ke seluruh Indonesia lewat kurir yang tersedia di checkout. Pesanan mulai diproses setelah pembayaran berhasil.",
   });
 
   if (isBeansProduct(product)) {

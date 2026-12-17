@@ -293,3 +293,53 @@ describe("productFaqs", () => {
     }
   });
 });
+
+// Issue #258: the live RTD bottle page fired the bean-blend milk-menu pitch
+// and promised nationwide BEAN shipping checkout refuses (same_day window =
+// Instan/Same-day only). Fixture mirrors the live products row (unit='ml',
+// desc contains arabica+robusta+Creamer — the Creamer word is what gated the
+// gram/resting FAQs; without the type gate the two intent FAQs still fired).
+describe("productFaqs — RTD bottle type gate (issue #258)", () => {
+  const rtdKopiSusu = {
+    name: "KOPI SUSU BLEND 50/50 AGROASTERY",
+    description:
+      "<p>Kopi Susu dengan blend arabica dan robusta di padukan dengan susu</p><p>takaran saji (175 gr)</p><p>• Espresso 25 gr</p><p>• Creamer 20 gr</p><p>• Milk 90 gr</p><p>• Sugar 10 gr</p><p>• Water 30 gr</p>",
+    unit: "ml",
+    delivery_window: "same_day" as const,
+    product_options: null,
+    product_variants: [
+      { id: "v500", price: 60000, stock_quantity: 10, is_active: true, product_variant_option_values: null },
+      { id: "v1l", price: 110000, stock_quantity: 10, is_active: true, product_variant_option_values: null },
+    ],
+  };
+
+  it("gets NO bean-framed milk-menu questions", () => {
+    const qs = productFaqs(rtdKopiSusu).map((f) => f.question);
+    expect(qs).not.toContain("Kopi apa yang cocok untuk es kopi susu ekonomis?");
+    expect(qs).not.toContain("Arabica atau robusta untuk menu susu?");
+  });
+
+  it("shipping answer never promises nationwide bean delivery", () => {
+    const faqs = productFaqs(rtdKopiSusu);
+    const ship = faqs.find((f) => /dikirim ke luar kota/.test(f.question));
+    expect(ship).toBeDefined();
+    expect(ship!.answer).not.toContain("biji kopi");
+    expect(ship!.answer).not.toContain("seluruh Indonesia");
+    // truth = checkout's own restricted-window wording
+    expect(ship!.answer).toMatch(/Instan\/Same-day/);
+    expect(ship!.answer).toMatch(/Ambil Sendiri/);
+  });
+
+  it("RTD fixture renders NO bean-only claims (gram/resting) — regression for the gate", () => {
+    const qs = productFaqs(rtdKopiSusu).map((f) => f.question);
+    expect(qs.some((q) => /gram per porsi/.test(q))).toBe(false);
+    expect(qs.some((q) => /resting period/.test(q))).toBe(false);
+  });
+
+  it("bean products WITHOUT unit keep the nationwide shipping answer byte-for-byte", () => {
+    const ship = productFaqs(live5050).find((f) => /dikirim ke luar kota/.test(f.question));
+    expect(ship?.answer).toBe(
+      "Ya, Agroastery mengirim biji kopi ke seluruh Indonesia lewat kurir yang tersedia di checkout. Pesanan mulai diproses setelah pembayaran berhasil."
+    );
+  });
+});

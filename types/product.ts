@@ -42,6 +42,10 @@ export type SupabaseProduct = {
   is_global_discountable: boolean | null;
   /** agr-ops migration 083 (issue #248): perishable delivery window. */
   delivery_window?: 'standard' | 'same_day' | 'instant';
+  /** Sale unit ('kg'/'g' = bean packs, 'ml' = RTD bottles, 'pcs' = merch). */
+  unit?: string | null;
+  /** agr-ops: per-order shipping subsidy cap in IDR (0/absent = none). */
+  shipping_subsidy?: number | null;
   total_sold_count: number;
   product_options: SupabaseProductOption[];
   product_variants: SupabaseProductVariant[];
