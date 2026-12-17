@@ -9,7 +9,7 @@
  * of each other, so this stays cycle-safe): the RSC calls it per request and
  * hands the resolved promise text to the client component.
  */
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { pdpSameDayPromise } from "./pdpPromise";
 import type { ShopSettingsShape } from "@/lib/shop/settings";
 
@@ -61,10 +61,19 @@ describe("pdpSameDayPromise (issue #258)", () => {
     expect(pdpSameDayPromise(MON_SAT_9_18, wib(12, 10))).toMatch(/^Harus tiba hari ini/);
   });
 
-  it("cutoff label follows the env override, matching checkout's boundary", () => {
-    expect(pdpSameDayPromise(MON_SAT_9_18, wib(7, 10), 15, 30)).toBe(
-      "Harus tiba hari ini — pesan sebelum 15:30 WIB"
-    );
+  it("cutoff label follows the ENV (not params): stubbing SAMEDAY_CUTOFF_* re-labels the no-params call", () => {
+    // P-A (review pass 6, #259): the previous "env override" pin passed
+    // 15,30 as PARAMS — no test touched process.env, so hardcoding 16 in
+    // samedayCutoff() stayed green. stubEnv makes the misclaim bite.
+    vi.stubEnv("SAMEDAY_CUTOFF_HOUR", "15");
+    vi.stubEnv("SAMEDAY_CUTOFF_MINUTE", "30");
+    try {
+      expect(pdpSameDayPromise(MON_SAT_9_18, wib(7, 10))).toBe(
+        "Harus tiba hari ini — pesan sebelum 15:30 WIB"
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("Friday-night order with the weekend closed defers to MONDAY (never 'besok')", () => {

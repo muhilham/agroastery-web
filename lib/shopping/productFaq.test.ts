@@ -4,7 +4,7 @@
  * 2026-10-24): options "Size" (100gram/200gram/500gram/1Kg) x "Varian"
  * (Whole Beans/Grind Fine/Grind Medium/Grind Coarse), kg pack 218.000.
  */
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import {
   purchasablePackPrices,
   priceAnchor,
@@ -330,7 +330,10 @@ describe("productFaqs — RTD bottle type gate (issue #258)", () => {
     expect(ship!.answer).toMatch(/Ambil Sendiri/);
   });
 
-  it("RTD fixture renders NO bean-only claims (gram/resting) — regression for the gate", () => {
+  // A5 (review pass 6, #259): this fixture keeps "Creamer" — the deny-list
+  // token alone passes it even pre-R1. It pins the deny-list coupling, not
+  // the beanTruth gate; the ESPRESSO PEKAT pin below is the biting one.
+  it("RTD fixture renders NO bean-only claims (gram/resting) — Creamer deny-list", () => {
     const qs = productFaqs(rtdKopiSusu).map((f) => f.question);
     expect(qs.some((q) => /gram per porsi/.test(q))).toBe(false);
     expect(qs.some((q) => /resting period/.test(q))).toBe(false);
@@ -361,6 +364,27 @@ describe("productFaqs — RTD bottle type gate (issue #258)", () => {
     expect(ship!.answer).not.toContain("biji kopi");
     expect(ship!.answer).toContain("seluruh Indonesia");
     expect(ship!.answer).toContain("kurir pilihan di checkout");
+  });
+
+  // M-B (review pass 6, #259): the reverse leak — 4 ACTIVE kg SKUs carry
+  // deny-list tokens in copy ("mesin espresso" in Gayo/Kintamani Full
+  // Arabica descriptions, "Kertas Kerja" in two names). Copy-grep alone
+  // would silently strip the true biji-kopi shipping answer from them.
+  // Data axis (unit kg) asserts bean-ness over the copy grep.
+  it("unit=kg bean with deny-list tokens in copy KEEPS the biji-kopi shipping answer", () => {
+    const kgDenyList = {
+      name: "Full Arabica Kertas Kerja Gayo",
+      description: "<p>Digiling segar dengan mesin espresso di roastery — biji kopi arabica Gayo.</p>",
+      unit: "kg",
+      delivery_window: "standard" as const,
+      product_options: null,
+      product_variants: [
+        { id: "kg1", price: 275000, stock_quantity: 10, is_active: true, product_variant_option_values: null },
+      ],
+    };
+    const ship = productFaqs(kgDenyList).find((f) => /dikirim ke luar kota/.test(f.question));
+    expect(ship!.answer).toContain("biji kopi");
+    expect(ship!.answer).toContain("seluruh Indonesia");
   });
 
   // F-A (#259 must-fix): the two axes are independent — an ml+STANDARD
@@ -399,7 +423,15 @@ describe("productFaqs — RTD bottle type gate (issue #258)", () => {
     };
     const ship = productFaqs(beanSameDay).find((f) => /dikirim ke luar kota/.test(f.question));
     expect(ship!.answer).toContain("Instan/Same-day");
+    // M-A (review pass 6, #259): no unqualified "Ya" to an out-of-zone buyer,
+    // no map-pin/checkout instruction, no 16:00/18:00 conflation — the
+    // answer states the refusal ("belum bisa dikirim") AND the deferral.
+    expect(ship!.answer).toContain("Di dalam area layanan Instan/Same-day, ya");
+    expect(ship!.answer).toContain("Di luar area itu, produk ini belum bisa dikirim");
+    expect(ship!.answer).toContain("pagi hari kerja berikutnya");
+    expect(ship!.answer).not.toContain("ditandai di peta");
   });
+
 });
 
 // F-B (#259 must-pin): with the type gate alone the RTD page renders exactly
@@ -426,8 +458,8 @@ describe("productFaqs — RTD default FAQs keep FAQPage eligible (issue #258 F-B
       },
     ],
     product_variants: [
-      { id: "v1", price: 60000, stock_quantity: 10, is_active: true, product_variant_option_values: [{ option_value_id: "s500" }] },
-      { id: "v2", price: 110000, stock_quantity: 10, is_active: true, product_variant_option_values: [{ option_value_id: "s1000" }] },
+      { id: "v1", price: 60000, discounted_price: 55000, stock_quantity: 10, is_active: true, product_variant_option_values: [{ option_value_id: "s500" }] },
+      { id: "v2", price: 110000, discounted_price: 97900, stock_quantity: 10, is_active: true, product_variant_option_values: [{ option_value_id: "s1000" }] },
     ],
   };
 
@@ -449,6 +481,20 @@ describe("productFaqs — RTD default FAQs keep FAQPage eligible (issue #258 F-B
     expect(avail!.answer).toContain("sebelum pukul 16:00 WIB");
     expect(avail!.answer).toContain("hari dan jam operasional");
     expect(avail!.answer).toContain("pagi hari kerja berikutnya");
+  });
+
+  // P-A (review pass 6, #259): the availability FAQ's cutoff label reads the
+  // SAME env checkout reads — stubbing it must re-label the answer, so a
+  // hardcoded 16:00 in productFaq cannot hide behind green tests.
+  it("availability FAQ cutoff label follows the SAMEDAY_CUTOFF_* env", () => {
+    vi.stubEnv("SAMEDAY_CUTOFF_HOUR", "15");
+    vi.stubEnv("SAMEDAY_CUTOFF_MINUTE", "30");
+    try {
+      const avail = productFaqs(rtdWithSizes).find((f) => /bisa dikirim hari ini/.test(f.question));
+      expect(avail!.answer).toContain("sebelum pukul 15:30 WIB");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("no availability FAQ on an ml+standard liquid (the rule would be false)", () => {

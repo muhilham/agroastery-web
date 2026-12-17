@@ -237,8 +237,22 @@ export function productFaqs(
   const faqs: ProductFaq[] = [];
   const anchor = priceAnchor(packs);
   const liquid = isLiquidProduct(product);
-  const beanTruth = !liquid && isBeansProduct(product);
   const zoneRestricted = isZoneRestrictedProduct(product);
+  // R1 + M-B (review passes 5-6, #259): the bean claims (gram-per-porsi,
+  // resting, "biji kopi" shipping object) need BOTH axes, in both directions.
+  // - !liquid: isBeansProduct greps name/desc only, so an ml bottle whose
+  //   copy carries bean words with no deny-list token ("Espresso Pekat
+  //   Arabica Robusta") got "18 g biji kopi", the resting window, and the
+  //   nationwide-bean shipping answer — findings 1+2 re-opened through a
+  //   third gate. Unit is the data-backed axis.
+  // - BEAN_UNITS: the reverse leak is real — 4 ACTIVE kg SKUs carry
+  //   deny-list tokens in copy ("mesin espresso" in the Gayo/Kintamani Full
+  //   Arabica descriptions, "Kertas Kerja" in two names), so copy-grep alone
+  //   would silently strip the biji-kopi answer from real bean products.
+  //   A bean UNIT asserts bean-ness even when the copy grep denies it.
+  const BEAN_UNITS = new Set(["kg", "g", "gr", "gram"]);
+  const beanTruth =
+    !liquid && (isBeansProduct(product) || BEAN_UNITS.has((product.unit ?? "").toLowerCase()));
   // Intent: substitution/recommendation query for the milk-menu category.
   // milkMenuMatch guards against asserting a composition the product doesn't
   // offer (single-species "Kopi Susu Ekonomis" products exist live) and
@@ -259,7 +273,11 @@ export function productFaqs(
   // Intent: price query, quoted from live purchasable packs only. When a 1 kg
   // pack is actually buyable, answer the "per kilo" query directly; otherwise
   // ask about pack price — never extrapolate a per-kg rate from small packs.
-  if (anchor) {
+  // A7 (review pass 6, #259): a liquid with gram-labelled size options could
+  // co-fire this anchor FAQ and the liquid price FAQ with identical
+  // questions — duplicate React keys and duplicate FAQPage mainEntity.
+  // Liquids get the liquid price FAQ only.
+  if (anchor && !liquid) {
     const packList = [...packs.keys()].sort((a, b) => a - b);
     const otherSizes = packList.filter((g) => g !== 1000);
     const otherNote = otherSizes.length
@@ -361,8 +379,13 @@ export function productFaqs(
     // once the DEFAULT for every non-RTD product — merch/tumbler PDPs also
     // claimed "biji kopi" (review-pass MED) — so the nationwide branch
     // splits on isBeansProduct and liquids/merch get an object-free answer.
+    // M-A (review pass 6, #259): no unqualified "Ya" to an out-of-zone buyer
+    // the checkout will refuse, and no map-pin/checkout instruction inside a
+    // FAQ answer. The answer states the refusal AND the deferral without
+    // conflating the 16:00 cutoff with the 18:00 close (A8: 16:00–18:00 is
+    // inside operating hours yet defers to the next morning).
     answer: zoneRestricted
-      ? `Ya, ${product.name} dikirim lewat kurir Instan/Same-day di area yang terjangkau — pilihan kurir dan ongkirnya terlihat di checkout setelah lokasi ditandai di peta, atau pilih Ambil Sendiri. Pesanan di luar jam operasional dikirim pagi hari berikutnya.`
+      ? `Di dalam area layanan Instan/Same-day, ya — ${product.name} dikirim sampai hari yang sama bila order masuk sebelum jam cutoff pada jam operasional. Di luar area itu, produk ini belum bisa dikirim; di luar jam same-day, pesanan dikirim pagi hari kerja berikutnya atau pilih Ambil Sendiri.`
       : beanTruth
         ? "Ya, Agroastery mengirim biji kopi ke seluruh Indonesia lewat kurir yang tersedia di checkout. Pesanan mulai diproses setelah pembayaran berhasil."
         : "Ya, dikirim ke seluruh Indonesia lewat kurir pilihan di checkout. Pesanan mulai diproses setelah pembayaran berhasil.",
