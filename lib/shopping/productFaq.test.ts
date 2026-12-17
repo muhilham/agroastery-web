@@ -362,4 +362,101 @@ describe("productFaqs — RTD bottle type gate (issue #258)", () => {
     expect(ship!.answer).toContain("seluruh Indonesia");
     expect(ship!.answer).toContain("kurir pilihan di checkout");
   });
+
+  // F-A (#259 must-fix): the two axes are independent — an ml+STANDARD
+  // liquid (live inactive SKU espresso-arabica-kintamani-1000ml) ships
+  // nationwide, so the old `unit==='ml' || window` collapse promised a
+  // restriction the backend does not enforce. Same defect class as the
+  // issue, mirrored: page refuses a delivery checkout honors.
+  it("ml+standard liquid ships nationwide — NO Instan/Same-day restriction claim", () => {
+    const liquidStandard = {
+      name: "ESPRESSO ARABICA KINTAMANI 1000ml",
+      description: "<p>Espresso liquid arabica Kintamani, botol 1000ml.</p>",
+      unit: "ml",
+      delivery_window: "standard" as const,
+      product_options: null,
+      product_variants: [
+        { id: "e1", price: 185000, stock_quantity: 10, is_active: true, product_variant_option_values: null },
+      ],
+    };
+    const ship = productFaqs(liquidStandard).find((f) => /dikirim ke luar kota/.test(f.question));
+    expect(ship).toBeDefined();
+    expect(ship!.answer).not.toContain("Instan/Same-day");
+    expect(ship!.answer).not.toContain("Ambil Sendiri");
+    expect(ship!.answer).toContain("seluruh Indonesia");
+  });
+
+  it("bean pack with a same_day window IS zone-restricted (window axis works on non-liquids too)", () => {
+    const beanSameDay = {
+      name: "Biji Kopi Gayo Wine Process",
+      description: "<p>Biji kopi arabica Gayo wine process, sangrai medium.</p>",
+      unit: "gr",
+      delivery_window: "same_day" as const,
+      product_options: null,
+      product_variants: [
+        { id: "g1", price: 145000, stock_quantity: 10, is_active: true, product_variant_option_values: null },
+      ],
+    };
+    const ship = productFaqs(beanSameDay).find((f) => /dikirim ke luar kota/.test(f.question));
+    expect(ship!.answer).toContain("Instan/Same-day");
+  });
+});
+
+// F-B (#259 must-pin): with the type gate alone the RTD page renders exactly
+// ONE FAQ — FAQPage structured data requires >= 2 questions, so the fix as
+// first cut silently zeroed the #235 intent value and left a broken-looking
+// accordion. Two backend-derived defaults restore the list (price list from
+// live variant data + the same-day RULE in prose, no clock/env hardcode
+// beyond the cutoff label checkout itself reads).
+describe("productFaqs — RTD default FAQs keep FAQPage eligible (issue #258 F-B)", () => {
+  const rtdWithSizes = {
+    name: "KOPI SUSU BLEND 50/50 AGROASTERY",
+    description:
+      "<p>Kopi Susu dengan blend arabica dan robusta dipadukan dengan susu</p><p>takaran saji (175 gr)</p><p>• Creamer 20 gr</p>",
+    unit: "ml",
+    delivery_window: "same_day" as const,
+    product_options: [
+      {
+        id: "o-size",
+        name: "Size",
+        product_option_values: [
+          { id: "s1000", value: "1000 ml" },
+          { id: "s500", value: "500 ml" },
+        ],
+      },
+    ],
+    product_variants: [
+      { id: "v1", price: 60000, stock_quantity: 10, is_active: true, product_variant_option_values: [{ option_value_id: "s500" }] },
+      { id: "v2", price: 110000, stock_quantity: 10, is_active: true, product_variant_option_values: [{ option_value_id: "s1000" }] },
+    ],
+  };
+
+  it("RTD bottle renders >= 2 FAQs — FAQPage structured data stays eligible", () => {
+    expect(productFaqs(rtdWithSizes).length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("price FAQ lists BASE prices from live variant data, ascending, no promo arithmetic", () => {
+    const price = productFaqs(rtdWithSizes).find((f) => /Berapa harga/.test(f.question));
+    expect(price).toBeDefined();
+    expect(price!.answer).toContain("500 ml Rp60.000");
+    expect(price!.answer).toContain("1000 ml Rp110.000");
+    expect(price!.answer).not.toContain("97.900");
+  });
+
+  it("availability FAQ states the RULE (cutoff + staffed hours + next-morning), never a clock read", () => {
+    const avail = productFaqs(rtdWithSizes).find((f) => /bisa dikirim hari ini/.test(f.question));
+    expect(avail).toBeDefined();
+    expect(avail!.answer).toContain("sebelum pukul 16:00 WIB");
+    expect(avail!.answer).toContain("hari dan jam operasional");
+    expect(avail!.answer).toContain("pagi hari kerja berikutnya");
+  });
+
+  it("no availability FAQ on an ml+standard liquid (the rule would be false)", () => {
+    const liquidStandard = {
+      ...rtdWithSizes,
+      name: "ESPRESSO ARABICA KINTAMANI 1000ml",
+      delivery_window: "standard" as const,
+    };
+    expect(productFaqs(liquidStandard).some((f) => /bisa dikirim hari ini/.test(f.question))).toBe(false);
+  });
 });

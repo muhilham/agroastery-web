@@ -71,6 +71,41 @@ export function purchasablePackPrices(product: {
   return packs;
 }
 
+/** F-B (#259): (size label, BASE price) pairs for liquid variants — the RTD
+ * price-list FAQ renders exactly these, verbatim from live option values
+ * ("500 ml", "1000 ml") and variant prices. Base price on purpose: the
+ * discount strike lives on the PDP chip, so the FAQ never drifts against it.
+ * Only ml-labelled, active, in-stock variants; anything else is skipped
+ * (a liquid SKU without a size option renders no price FAQ at all). */
+export function liquidVariantPrices(product: {
+  product_options?: { name: string; product_option_values?: { id: string; value: string }[] | null }[] | null;
+  product_variants?: {
+    price: number;
+    stock_quantity: number;
+    is_active: boolean;
+    product_variant_option_values?: { option_value_id: string }[] | null;
+  }[] | null;
+}): { label: string; price: number }[] {
+  const valueIndex = new Map<string, string>();
+  for (const option of product.product_options ?? []) {
+    for (const value of option.product_option_values ?? []) {
+      valueIndex.set(value.id, value.value);
+    }
+  }
+  const out: { label: string; price: number }[] = [];
+  for (const variant of product.product_variants ?? []) {
+    if (!variant.is_active || variant.stock_quantity <= 0) continue;
+    for (const link of variant.product_variant_option_values ?? []) {
+      const value = valueIndex.get(link.option_value_id);
+      if (value && /^\s*\d+(\.\d+)?\s*ml\s*$/i.test(value)) {
+        out.push({ label: value.trim(), price: variant.price });
+        break;
+      }
+    }
+  }
+  return out.sort((a, b) => parseFloat(a.label) - parseFloat(b.label));
+}
+
 /** Price anchor for the intent copy (issue #235): quote the REAL purchasable
  * 1 kg pack when it exists; otherwise anchor on the largest purchasable pack
  * at its actual price. Never extrapolate a per-kg rate from small packs —
@@ -148,18 +183,30 @@ export function isBeansProduct(product: {
 }
 
 /**
- * Ready-to-drink / non-bean physical product (issue #258): the live catalog
- * sells bean packs (unit kg/g) AND RTD bottles (unit 'ml', delivery_window
- * same_day/instant). Bean-only FAQ claims (milk-menu blend pitch, nationwide
- * bean shipping, gram-per-porsi, resting) must never render on a bottle page.
+ * Liquid/RTD unit (issue #258): the live catalog sells bean packs
+ * (unit kg/g) AND RTD bottles (unit 'ml'). Bean-only FAQ claims (milk-menu
+ * blend pitch, "biji kopi" shipping object, gram-per-porsi, resting) must
+ * never render on a bottle page. Deliberately UNIT-ONLY — the shipping
+ * answer's delivery promise is a different axis (see isZoneRestrictedProduct):
+ * an ml+standard liquid ships nationwide like beans, and this gate exists to
+ * keep bean-purchase FRAMING off liquid pages, not to restrict delivery copy.
  */
-export function isRtdProduct(product: {
+export function isLiquidProduct(product: {
   unit?: string | null;
+}): boolean {
+  return (product.unit ?? "").toLowerCase() === "ml";
+}
+
+/** Review pass F-A (#259): the delivery-window axis is separate from the
+ * product-type axis — a same_day/instant window is what checkout restricts
+ * to Instan/Same-day couriers inside their coverage zone (see
+ * DELIVERY_WINDOW_GEO_COPY), regardless of unit. A liquid with a standard
+ * window ships nationwide; a bean pack with a same_day window is restricted. */
+export function isZoneRestrictedProduct(product: {
   delivery_window?: string | null;
 }): boolean {
-  const unit = (product.unit ?? "").toLowerCase();
   const window = product.delivery_window ?? "standard";
-  return unit === "ml" || window === "same_day" || window === "instant";
+  return window === "same_day" || window === "instant";
 }
 
 /**
@@ -189,14 +236,15 @@ export function productFaqs(
 ): ProductFaq[] {
   const faqs: ProductFaq[] = [];
   const anchor = priceAnchor(packs);
-  const rtd = isRtdProduct(product);
+  const liquid = isLiquidProduct(product);
+  const zoneRestricted = isZoneRestrictedProduct(product);
   // Intent: substitution/recommendation query for the milk-menu category.
   // milkMenuMatch guards against asserting a composition the product doesn't
   // offer (single-species "Kopi Susu Ekonomis" products exist live) and
   // derives the ratio sentence from the product itself — never hardcoded, so
   // sibling blends (20/80, 70/30, ES46 40/60) sharing this builder stay true.
   const milk = milkMenuMatch(product);
-  if (!rtd && milk.fires) {
+  if (!liquid && milk.fires) {
     faqs.push({
       question: "Kopi apa yang cocok untuk es kopi susu ekonomis?",
       answer: `${product.name} adalah ${milk.ratioSentence} yang dirancang untuk menu es kopi susu: karakter robusta membuat rasa kopi tetap terasa setelah dicampur susu dan gula aren, sementara arabica menjaga profil tetap halus. Blend seperti ini adalah basis menu kopi susu paling umum di cafe.`,
@@ -274,17 +322,45 @@ export function productFaqs(
     });
   }
 
+  // F-B (#259): the type gate leaves an RTD page with exactly ONE FAQ, which
+  // kills FAQPage structured data (needs >= 2 questions) and starves the
+  // #235 intent value on the fleet's only same_day SKU. These two defaults
+  // are fully backend-derived — the price list from live variant data (BASE
+  // prices; the promo strike lives on the chip, never duplicated here), the
+  // availability rule mirrors the pdpSameDayPromise law in prose with the
+  // cutoff interpolated from the SAME env checkout reads. No invented claims.
+  if (liquid) {
+    const prices = liquidVariantPrices(product);
+    if (prices.length > 0) {
+      faqs.push({
+        question: `Berapa harga ${product.name}?`,
+        answer: `Harga ${product.name}: ${prices
+          .map((p) => `${p.label} ${idr(p.price)}`)
+          .join(", ")}. Harga final dan promo terlihat langsung di halaman ini.`,
+      });
+    }
+    if (zoneRestricted) {
+      const cutoffHour = Number(process.env.SAMEDAY_CUTOFF_HOUR ?? 16);
+      const cutoffMinute = Number(process.env.SAMEDAY_CUTOFF_MINUTE ?? 0);
+      faqs.push({
+        question: `Apakah ${product.name} bisa dikirim hari ini?`,
+        answer: `Ya — ${product.name} dikirim Instan/Same-day di area yang terjangkau: pesan sebelum pukul ${cutoffHour}:${String(cutoffMinute).padStart(2, "0")} WIB pada hari dan jam operasional supaya tiba di hari yang sama. Di luar itu, pesanan dikirim pada pagi hari kerja berikutnya, atau pilih Ambil Sendiri.`,
+      });
+    }
+  }
+
   faqs.push({
     question: `Apakah ${product.name} dikirim ke luar kota?`,
     // Issue #258: the shipping answer must match what checkout honors and
-    // name the right OBJECT. Bean packs ship nationwide; an RTD same_day
-    // product is restricted to Instan/Same-day couriers inside their
-    // coverage zone (see DELIVERY_WINDOW_GEO_COPY) and defers to the next
-    // morning outside the staffed window. Review-pass MED: the bean wording
-    // used to be the DEFAULT — merch/tumbler PDPs (unit 'pcs') also claimed
-    // "biji kopi", so the non-RTD branch splits on isBeansProduct and
-    // merch gets a neutral object-free answer.
-    answer: rtd
+    // name the right OBJECT — on TWO independent axes. The delivery promise
+    // follows the WINDOW (isZoneRestrictedProduct): a same_day/instant SKU
+    // is restricted to Instan/Same-day couriers inside their coverage zone;
+    // a standard-window product ships nationwide regardless of unit. The
+    // OBJECT ("biji kopi") follows the product type: the bean wording was
+    // once the DEFAULT for every non-RTD product — merch/tumbler PDPs also
+    // claimed "biji kopi" (review-pass MED) — so the nationwide branch
+    // splits on isBeansProduct and liquids/merch get an object-free answer.
+    answer: zoneRestricted
       ? `Ya, ${product.name} dikirim lewat kurir Instan/Same-day di area yang terjangkau — pilihan kurir dan ongkirnya terlihat di checkout setelah lokasi ditandai di peta, atau pilih Ambil Sendiri. Pesanan di luar jam operasional dikirim pagi hari berikutnya.`
       : isBeansProduct(product)
         ? "Ya, Agroastery mengirim biji kopi ke seluruh Indonesia lewat kurir yang tersedia di checkout. Pesanan mulai diproses setelah pembayaran berhasil."
