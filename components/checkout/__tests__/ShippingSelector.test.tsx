@@ -501,4 +501,63 @@ describe("ShippingSelector", () => {
     );
     expect(screen.getByText("Tiba Besok pagi (08:00)")).toBeInTheDocument();
   });
+
+  // Issue #255: per-courier subsidized display. subsidyMax 0 renders exactly
+  // the pre-#255 single gross price; a positive subsidy renders struck gross +
+  // bold net, and a fully-covered courier (gross <= subsidyMax, capped) shows
+  // GRATIS — never "Rp 0". Display only: the rate object handed to onSelect
+  // still carries the gross price (pay payload unchanged).
+  describe("#255 per-rate subsidy display (subsidyMax prop)", () => {
+    const rates = [
+      rate({ carrier: "Grab", code: "grab-sameday", service: "Same Day", price: 16000 }),
+      rate({ carrier: "JNE", code: "jne-reg", service: "REG", price: 10000 }),
+    ];
+
+    it("subsidyMax 0 (default): single gross price, no strike, no GRATIS", () => {
+      render(<Wrapper shippingRates={rates} selectedShipping={null} onSelect={vi.fn()} />);
+      expect(screen.queryByTestId("rate-gross-grab-sameday")).not.toBeInTheDocument();
+      expect(screen.getByTestId("rate-net-grab-sameday")).toHaveTextContent("Rp 16.000");
+      expect(screen.getByTestId("rate-net-jne-reg")).toHaveTextContent("Rp 10.000");
+      expect(screen.queryByText("GRATIS")).not.toBeInTheDocument();
+    });
+
+    it("subsidyMax 10000: partial coverage strikes the gross and bolds the net; full coverage shows GRATIS", () => {
+      render(
+        <Wrapper shippingRates={rates} selectedShipping={null} onSelect={vi.fn()} subsidyMax={10000} />
+      );
+      // Grab 16.000: applied = min(10000, 16000) = 10000, net = 6.000.
+      expect(screen.getByTestId("rate-gross-grab-sameday")).toHaveTextContent("Rp 16.000");
+      expect(screen.getByTestId("rate-net-grab-sameday")).toHaveTextContent("Rp 6.000");
+      // JNE 10.000: applied = min(10000, 10000) = 10000, net = 0 -> GRATIS
+      // (inclusive boundary, gross === subsidyMax).
+      expect(screen.getByTestId("rate-gross-jne-reg")).toBeInTheDocument();
+      expect(screen.getByTestId("rate-net-jne-reg")).toHaveTextContent("GRATIS");
+      expect(screen.queryByText(/Rp 0/)).not.toBeInTheDocument();
+    });
+
+    it("sorting stays gross-ascending even when several couriers tie on GRATIS", () => {
+      const tied = [
+        rate({ carrier: "JNE", code: "jne-reg", service: "REG", price: 9000 }),
+        rate({ carrier: "SiCepat", code: "sicepat-reg", service: "REG", price: 3000 }),
+      ];
+      render(
+        <Wrapper shippingRates={tied} selectedShipping={null} onSelect={vi.fn()} subsidyMax={10000} />
+      );
+      const radios = screen.getAllByRole("radio");
+      // 3.000 sorts first (gross order) though both render GRATIS.
+      expect(radios[0].closest("label")).toHaveTextContent("SiCepat REG");
+      expect(radios[1].closest("label")).toHaveTextContent("JNE REG");
+      expect(screen.getByTestId("rate-net-sicepat-reg")).toHaveTextContent("GRATIS");
+      expect(screen.getByTestId("rate-net-jne-reg")).toHaveTextContent("GRATIS");
+    });
+
+    it("display only: selecting a struck rate still reports the GROSS price to onSelect", () => {
+      const onSelect = vi.fn();
+      render(
+        <Wrapper shippingRates={rates} selectedShipping={null} onSelect={onSelect} subsidyMax={10000} />
+      );
+      fireEvent.click(screen.getByLabelText(/Grab Same Day/i));
+      expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ price: 16000 }));
+    });
+  });
 });
