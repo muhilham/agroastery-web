@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { numberToIdr } from "@/lib/numberToIdr";
+import { netShipping } from "@/lib/shipping/subsidy";
 import {
   classifyRateGroup,
   etaFloorHours,
@@ -19,6 +20,11 @@ interface ShippingSelectorProps {
   shippingRates: NormalizedRate[];
   selectedShipping: NormalizedRate | null;
   onSelect: (rate: NormalizedRate | null) => void;
+  /** Issue #255: pre-cap order subsidy (IDR) from the delivery-window fetch.
+   *  0 (or absent) renders exactly the pre-#255 single gross price — pickup
+   *  carts and subsidy-less carts pass 0. Per-rate display only: the pay
+   *  payload keeps sending the gross `rate.price`. */
+  subsidyMax?: number;
   /** Quote in flight — announced to assistive tech via aria-live (#157). */
   isLoading?: boolean;
   /** #248 req 8: restricted-cart cutoff banner copy (times sourced from the
@@ -51,12 +57,15 @@ export default function ShippingSelector({
   shippingRates,
   selectedShipping,
   onSelect,
+  subsidyMax = 0,
   isLoading = false,
   windowBanner = null,
   cutoff = null,
 }: ShippingSelectorProps) {
   // Price-ascending globally: index 0 is the cheapest rate, and within each
-  // section the same order holds.
+  // section the same order holds. #255: sorting stays on GROSS — capped net
+  // = max(0, gross - subsidy) is monotonic in gross, so ranks never change;
+  // sub-subsidy couriers simply tie on GRATIS.
   const sortedRates = useMemo(
     () => [...shippingRates].sort((a, b) => a.price - b.price),
     [shippingRates]
@@ -289,9 +298,37 @@ export default function ShippingSelector({
                           ) : null}
                         </span>
                       </span>
-                      <span className="text-sm font-semibold shrink-0 text-primary">
-                        {numberToIdr({ nominal: rate.price })}
-                      </span>
+                      {/* Issue #255: per-rate subsidy display through the SAME
+                          pure netShipping seam the server re-verifies. With
+                          subsidyMax > 0 every card is either struck-gross +
+                          bold net (gross above the subsidy) or GRATIS (gross
+                          fully covered — applied never exceeds gross, so
+                          "Rp 0" never renders). subsidyMax 0 keeps the single
+                          gross price exactly as before. The pay payload still
+                          carries the gross rate.price (selection semantics
+                          unchanged). */}
+                      {(() => {
+                        const { net } = netShipping(rate.price, subsidyMax);
+                        const discounted = subsidyMax > 0 && net < rate.price;
+                        return (
+                          <span className="shrink-0 text-right">
+                            {discounted && (
+                              <span
+                                className="block text-xs text-secondary line-through"
+                                data-testid={`rate-gross-${rate.code}`}
+                              >
+                                {numberToIdr({ nominal: rate.price })}
+                              </span>
+                            )}
+                            <span
+                              className="text-sm font-semibold text-primary"
+                              data-testid={`rate-net-${rate.code}`}
+                            >
+                              {net === 0 && discounted ? "GRATIS" : numberToIdr({ nominal: net })}
+                            </span>
+                          </span>
+                        );
+                      })()}
                     </label>
                   );
                 })}

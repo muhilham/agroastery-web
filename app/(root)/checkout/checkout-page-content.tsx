@@ -514,6 +514,10 @@ export default function CheckoutPageContent() {
                 selectedShipping={selectedShipping}
                 onSelect={setSelectedShipping}
                 isLoading={isLoadingShipping}
+                // #255: per-courier strike/GRATIS display. Pickup carts pass 0
+                // — the selector is display-only there and the bar already
+                // says "Gratis (Ambil Sendiri)".
+                subsidyMax={fulfillmentMethod === "pickup" ? 0 : subsidyMax}
                 windowBanner={windowBanner}
                 cutoff={
                   deliveryWindow.info
@@ -599,10 +603,14 @@ export default function CheckoutPageContent() {
               {fulfillmentMethod === "pickup"
                 ? "Gratis (Ambil Sendiri)"
                 : selectedShipping
-                ? numberToIdr({ nominal: netShippingCost })
+                ? numberToIdr({ nominal: shippingCost })
                 : "-"}
             </span>
           </div>
+          {/* Issue #251 §2, corrected by #255: Pengiriman shows the GROSS
+              selected rate and Diskon ongkir is the real deduction below it —
+              the column now adds up (sub + gross - applied = total). Showing
+              the net here put the discount in the column TWICE. */}
           {/* Issue #251 §2: applied subsidy line — only when it discounts
               something; the cap case (ongkir 5.000, subsidy 10.000) shows the
               APPLIED amount, never the raw max. */}

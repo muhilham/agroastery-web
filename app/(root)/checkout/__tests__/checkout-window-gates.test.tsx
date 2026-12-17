@@ -488,16 +488,23 @@ describe("#248 page-level window wiring (checkout-page-content threading)", () =
   });
 });
 
-// issue #251 §2: subsidy totals bar — the page pipes orderSubsidy from the
-// delivery-window fetch through the pure netShipping seam: Pengiriman shows
-// the NET (gross − applied), a Diskon ongkir line appears when applied > 0,
-// Total = cartTotal + net. Expected strings are built through numberToIdr
-// (never a literal NBSP string); the NBSP it emits is normalized to a plain
-// space because RTL's string matcher compares the matcher RAW against the
-// node text AFTER the default NBSP-collapsing normalization.
+// issue #251 §2, corrected by issue #255: subsidy totals bar — the page pipes
+// orderSubsidy from the delivery-window fetch through the pure netShipping
+// seam. #255 display law: Pengiriman shows the GROSS selected rate and the
+// Diskon ongkir line is the real deduction, so the column adds up (subtotal +
+// gross - applied = total); showing the net here put the discount in the
+// column TWICE. Total stays cartTotal + net. Expected strings are built
+// through numberToIdr (never a literal NBSP string); the NBSP it emits is
+// normalized to a plain space because RTL's string matcher compares the
+// matcher RAW against the node text AFTER the default NBSP-collapsing
+// normalization. Every bar assert is scoped to .fixed.bottom-0 — the shipping
+// cards ALSO render gross/net figures (strike/net per rate, #255), so global
+// queries are ambiguous.
 describe("#251 §2 subsidy totals bar (orderSubsidy from the delivery-window fetch)", () => {
   const idr = (n: number) => numberToIdr({ nominal: n }).replace(/\u00A0/g, " ");
-  it("applied subsidy: Diskon ongkir −applied, Pengiriman net, Total = cartTotal + net", async () => {
+  const barText = () =>
+    (document.querySelector(".fixed.bottom-0")?.textContent ?? "").replace(/\u00A0/g, " ");
+  it("applied subsidy: Diskon ongkir -applied, Pengiriman GROSS, Total = cartTotal + net", async () => {
     mockFetch.mockImplementation(async (url: string) => {
       if (String(url).includes("/api/checkout/delivery-window"))
         return windowPayload({ orderSubsidy: 10000 });
@@ -509,14 +516,15 @@ describe("#251 §2 subsidy totals bar (orderSubsidy from the delivery-window fet
     fireEvent.click(await screen.findByTestId("map-pin"));
     await settle();
     // cheapest surviving row (Grab Same Day 18000) auto-selects:
-    // applied = min(10000, 18000) = 10000; net = 8000; total = 100000 + 8000
+    // gross = 18000; applied = min(10000, 18000) = 10000; net = 8000;
+    // total = 100000 + 8000. Column check: 100000 + 18000 - 10000 = 108000.
     expect(screen.getByText("Diskon ongkir")).toBeInTheDocument();
-    expect(screen.getByText(`−${idr(10000)}`)).toBeInTheDocument();
-    expect(screen.getByText(idr(8000))).toBeInTheDocument(); // Pengiriman net
-    expect(screen.getByText(idr(108000))).toBeInTheDocument(); // Total
+    expect(barText()).toContain(`Pengiriman${idr(18000)}`); // GROSS, not net
+    expect(barText()).toContain(`Diskon ongkir−${idr(10000)}`);
+    expect(barText()).toContain(`Total${idr(108000)}`);
   });
 
-  it("cap case: subsidy above gross shows the APPLIED (capped) amount, Pengiriman lands on Rp 0", async () => {
+  it("cap case: subsidy above gross shows the APPLIED (capped) amount, Pengiriman stays GROSS", async () => {
     mockFetch.mockImplementation(async (url: string) => {
       if (String(url).includes("/api/checkout/delivery-window"))
         return windowPayload({ orderSubsidy: 25000 });
@@ -527,14 +535,12 @@ describe("#251 §2 subsidy totals bar (orderSubsidy from the delivery-window fet
     fireEvent.click(await screen.findByRole("button", { name: /pilih lokasi di peta/i }));
     fireEvent.click(await screen.findByTestId("map-pin"));
     await settle();
-    // applied = min(25000, 18000) = 18000 (never the raw 25000 max); net = 0
-    expect(screen.getByText(`−${idr(18000)}`)).toBeInTheDocument();
-    expect(screen.getByText(idr(0))).toBeInTheDocument(); // Pengiriman net 0
+    // gross = 18000; applied = min(25000, 18000) = 18000 (never the raw
+    // 25000 max); net = 0. Column check: 100000 + 18000 - 18000 = 100000.
+    expect(barText()).toContain(`Pengiriman${idr(18000)}`);
+    expect(barText()).toContain(`Diskon ongkir−${idr(18000)}`);
     // Total = cartTotal + 0 — assert on the totals bar itself (OrderSummary
     // also renders the item's Rp 100.000, so a global query is ambiguous)
-    const bar = document.querySelector(".fixed.bottom-0");
-    // numberToIdr emits NBSP; the raw textContent keeps it — normalize both
-    // sides rather than writing a literal NBSP
-    expect((bar?.textContent ?? "").replace(/\u00A0/g, " ")).toContain(`Total${idr(100000)}`);
+    expect(barText()).toContain(`Total${idr(100000)}`);
   });
 });
