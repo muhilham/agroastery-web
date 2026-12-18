@@ -68,9 +68,17 @@ describe("robots.txt — de-indexing strategy (issue #177 + #237)", () => {
     ];
     // Every named AI/LLM crawler rule must still block private areas, even
     // though the "*" rule now lets /account/ and /orders/ be crawled for
-    // noindex de-indexing.
+    // noindex de-indexing. (#260) The Meta commerce-fetcher rule is exempt:
+    // it is an allow-ONLY rule (its entire purpose is opening one /api/meta/
+    // path the default rule blocks) and is asserted separately below.
+    const isMetaFetcherRule = (rule: (typeof list)[number]) =>
+      Array.isArray(rule.userAgent) &&
+      (rule.userAgent as string[]).includes("MetaExternalAgent");
     const aiRules = list.filter(
-      (rule) => rule.userAgent !== "*" && rule.userAgent !== "Bytespider",
+      (rule) =>
+        rule.userAgent !== "*" &&
+        rule.userAgent !== "Bytespider" &&
+        !isMetaFetcherRule(rule),
     );
     expect(aiRules.length).toBeGreaterThanOrEqual(4);
     for (const rule of aiRules) {
@@ -80,6 +88,33 @@ describe("robots.txt — de-indexing strategy (issue #177 + #237)", () => {
         expect(flat, `${String(rule.userAgent)} must block ${path}`).toContain(path);
       }
     }
+  });
+
+  it("Meta catalog fetchers can reach the feed but nothing else in /api/ (#260)", async () => {
+    const rules = (await robots()).rules ?? [];
+    const list = Array.isArray(rules) ? rules : [rules];
+    const metaRule = list.find(
+      (rule) =>
+        Array.isArray(rule.userAgent) &&
+        (rule.userAgent as string[]).includes("MetaExternalAgent"),
+    );
+    expect(metaRule).toBeDefined();
+    const allow = metaRule!.allow ?? [];
+    expect(Array.isArray(allow) ? allow : [allow]).toContain("/api/meta/");
+
+    // The feed path is opened ONLY for Meta's fetchers — every other bot
+    // rule (incl. the default "*") still blocks /api/ at large, and even the
+    // Meta rule disallows nothing beyond what it allows (no blanket allow).
+    const allowFlat = Array.isArray(allow) ? allow : [allow];
+    expect(allowFlat).toHaveLength(1);
+    const defaultRule = list.find((rule) => rule.userAgent === "*");
+    const defaultDisallow = defaultRule!.disallow ?? [];
+    expect(Array.isArray(defaultDisallow) ? defaultDisallow : [defaultDisallow]).toContain("/api/");
+
+    // All three Meta fetcher UAs share the single rule.
+    expect(metaRule!.userAgent).toEqual(
+      expect.arrayContaining(["MetaExternalAgent", "facebookexternalhit", "Facebot"])
+    );
   });
 });
 

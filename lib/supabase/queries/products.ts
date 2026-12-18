@@ -85,7 +85,17 @@ function enrichProductWithDiscounts(
   };
 }
 
-export async function getProducts(): Promise<SupabaseProduct[]> {
+export type ProductsResult =
+  | { ok: true; products: SupabaseProduct[] }
+  | { ok: false; error: unknown };
+
+/**
+ * Same fetch + enrichment as getProducts, but the Supabase error is
+ * RETURNED instead of swallowed — callers that must never render a truncated
+ * success (the Meta catalog feed, issue #260: a partial feed silently deletes
+ * catalog items on Meta's side) can 500 instead of shipping a header-only CSV.
+ */
+export async function getProductsResult(): Promise<ProductsResult> {
   const supabase = createSupabaseAdminClient();
 
   const [productsResult, globalDiscounts, productDiscounts] = await Promise.all([
@@ -101,13 +111,27 @@ export async function getProducts(): Promise<SupabaseProduct[]> {
 
   if (productsResult.error) {
     console.error("getProducts error:", productsResult.error);
-    return [];
+    return { ok: false, error: productsResult.error };
   }
 
   const products = (productsResult.data ?? []) as unknown as SupabaseProduct[];
-  return products
-    .filter((p) => p.product_variants?.some((v) => v.is_active))
-    .map((p) => enrichProductWithDiscounts(p, productDiscounts, globalDiscounts));
+  return {
+    ok: true,
+    products: products
+      .filter((p) => p.product_variants?.some((v) => v.is_active))
+      .map((p) => enrichProductWithDiscounts(p, productDiscounts, globalDiscounts)),
+  };
+}
+
+/**
+ * Feed-visible products (active, slugged, ≥1 active variant) with discounts
+ * applied — the SAME gate every browsable surface uses. Errors are swallowed
+ * to an empty list on purpose: PDP/katalog surfaces degrade gracefully.
+ * The catalog feed uses getProductsResult() instead (issue #260).
+ */
+export async function getProducts(): Promise<SupabaseProduct[]> {
+  const result = await getProductsResult();
+  return result.ok ? result.products : [];
 }
 
 export async function getProductBySlug(slug: string): Promise<SupabaseProduct | null> {
