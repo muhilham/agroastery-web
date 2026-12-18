@@ -8,6 +8,9 @@ import SupabaseProductDetail from "@/components/section/product-detail/SupabaseP
 import { BreadcrumbJsonLd } from "@/components/BreadcrumbJsonLd";
 import { buildMetaProductTags, resolveInitialSelection, resolveShownVariant } from "@/lib/shopping/metaProduct";
 import { productFaqs, purchasablePackPrices, priceAnchor, idr } from "@/lib/shopping/productFaq";
+import { pdpSameDayPromise } from "@/lib/shopping/pdpPromise";
+import { getShopSettings } from "@/lib/shop/settings";
+import { wibNow } from "@/lib/biteship/scheduledDelivery";
 import { faqJsonLd } from "@/lib/seo/content-jsonld";
 
 const getCachedProductBySlug = cache(getProductBySlug);
@@ -222,12 +225,14 @@ export default async function Page({ params, searchParams }: PageProps) {
         initialSelection={resolveInitialSelection(product, variant)}
         aggregateSoldCount={aggregateSoldCount}
         faqs={faqs}
-        // #248 req 8: cutoff wall-clock read from server env (same defaults
-        // as scheduledDelivery.ts), passed down — no NEXT_PUBLIC mirror.
-        samedayCutoff={{
-          hour: Number(process.env.SAMEDAY_CUTOFF_HOUR ?? 16),
-          minute: Number(process.env.SAMEDAY_CUTOFF_MINUTE ?? 0),
-        }}
+        // Issue #258: the banner promise is derived server-side from the SAME
+        // predicates checkout enforces (dispatchNowEligible + cutoff env) —
+        // the old client banner promised same-day at every hour of every day.
+        sameDayPromise={
+          product.delivery_window === "same_day"
+            ? pdpSameDayPromise(await getShopSettings(), wibNow())
+            : null
+        }
       />
     </>
   );

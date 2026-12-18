@@ -4,7 +4,7 @@
  * 2026-10-24): options "Size" (100gram/200gram/500gram/1Kg) x "Varian"
  * (Whole Beans/Grind Fine/Grind Medium/Grind Coarse), kg pack 218.000.
  */
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import {
   purchasablePackPrices,
   priceAnchor,
@@ -291,5 +291,293 @@ describe("productFaqs", () => {
       const sentences = faq.answer.split(/[.!?]\s/).filter(Boolean).length;
       expect(sentences, faq.question).toBeLessThanOrEqual(4);
     }
+  });
+});
+
+// Issue #258: the live RTD bottle page fired the bean-blend milk-menu pitch
+// and promised nationwide BEAN shipping checkout refuses (same_day window =
+// Instan/Same-day only). Fixture mirrors the live products row (unit='ml',
+// desc contains arabica+robusta+Creamer — the Creamer word is what gated the
+// gram/resting FAQs; without the type gate the two intent FAQs still fired).
+describe("productFaqs — RTD bottle type gate (issue #258)", () => {
+  const rtdKopiSusu = {
+    name: "KOPI SUSU BLEND 50/50 AGROASTERY",
+    description:
+      "<p>Kopi Susu dengan blend arabica dan robusta di padukan dengan susu</p><p>takaran saji (175 gr)</p><p>• Espresso 25 gr</p><p>• Creamer 20 gr</p><p>• Milk 90 gr</p><p>• Sugar 10 gr</p><p>• Water 30 gr</p>",
+    unit: "ml",
+    delivery_window: "same_day" as const,
+    product_options: null,
+    product_variants: [
+      { id: "v500", price: 60000, stock_quantity: 10, is_active: true, product_variant_option_values: null },
+      { id: "v1l", price: 110000, stock_quantity: 10, is_active: true, product_variant_option_values: null },
+    ],
+  };
+
+  it("gets NO bean-framed milk-menu questions", () => {
+    const qs = productFaqs(rtdKopiSusu).map((f) => f.question);
+    expect(qs).not.toContain("Kopi apa yang cocok untuk es kopi susu ekonomis?");
+    expect(qs).not.toContain("Arabica atau robusta untuk menu susu?");
+  });
+
+  it("shipping answer never promises nationwide bean delivery", () => {
+    const faqs = productFaqs(rtdKopiSusu);
+    const ship = faqs.find((f) => /dikirim ke luar kota/.test(f.question));
+    expect(ship).toBeDefined();
+    expect(ship!.answer).not.toContain("biji kopi");
+    expect(ship!.answer).not.toContain("seluruh Indonesia");
+    // truth = checkout's own restricted-window wording
+    expect(ship!.answer).toMatch(/Instan\/Same-day/);
+    expect(ship!.answer).toMatch(/Ambil Sendiri/);
+  });
+
+  // A5 (review pass 6, #259): this fixture keeps "Creamer" — the deny-list
+  // token alone passes it even pre-R1. It pins the deny-list coupling, not
+  // the beanTruth gate; the ESPRESSO PEKAT pin below is the biting one.
+  it("RTD fixture renders NO bean-only claims (gram/resting) — Creamer deny-list", () => {
+    const qs = productFaqs(rtdKopiSusu).map((f) => f.question);
+    expect(qs.some((q) => /gram per porsi/.test(q))).toBe(false);
+    expect(qs.some((q) => /resting period/.test(q))).toBe(false);
+  });
+
+  it("bean products WITHOUT unit keep the nationwide shipping answer byte-for-byte", () => {
+    const ship = productFaqs(live5050).find((f) => /dikirim ke luar kota/.test(f.question));
+    expect(ship?.answer).toBe(
+      "Ya, Agroastery mengirim biji kopi ke seluruh Indonesia lewat kurir yang tersedia di checkout. Pesanan mulai diproses setelah pembayaran berhasil."
+    );
+  });
+
+  // Review-pass MED: the bean wording was the shipping DEFAULT — every
+  // non-RTD product (merch tumblers, drippers: unit 'pcs') claimed
+  // "biji kopi" on its PDP, reproduced verbatim by AI engines. Non-RTD
+  // non-bean products get an object-free nationwide answer instead.
+  it("merch PDPs never claim 'biji kopi' — neutral nationwide answer", () => {
+    const merchFixture = {
+      name: "AGR OVERSIZE OFFICIAL MERCH",
+      description: "<p>Kaos oversized cotton combed 24s, sablon plastisol.</p>",
+      product_options: null,
+      product_variants: [
+        { id: "m1", price: 150000, stock_quantity: 10, is_active: true, product_variant_option_values: null },
+      ],
+    };
+    const ship = productFaqs(merchFixture).find((f) => /dikirim ke luar kota/.test(f.question));
+    expect(ship).toBeDefined();
+    expect(ship!.answer).not.toContain("biji kopi");
+    expect(ship!.answer).toContain("seluruh Indonesia");
+    expect(ship!.answer).toContain("kurir pilihan di checkout");
+  });
+
+  // M-B (review pass 6, #259): the reverse leak — 4 ACTIVE kg SKUs carry
+  // deny-list tokens in copy ("mesin espresso" in Gayo/Kintamani Full
+  // Arabica descriptions, "Kertas Kerja" in two names). Copy-grep alone
+  // would silently strip the true biji-kopi shipping answer from them.
+  // Data axis (unit kg) asserts bean-ness over the copy grep.
+  it("unit=kg bean with deny-list tokens in copy KEEPS the biji-kopi shipping answer", () => {
+    const kgDenyList = {
+      name: "Full Arabica Kertas Kerja Gayo",
+      description: "<p>Digiling segar dengan mesin espresso di roastery — biji kopi arabica Gayo.</p>",
+      unit: "kg",
+      delivery_window: "standard" as const,
+      product_options: null,
+      product_variants: [
+        { id: "kg1", price: 275000, stock_quantity: 10, is_active: true, product_variant_option_values: null },
+      ],
+    };
+    const ship = productFaqs(kgDenyList).find((f) => /dikirim ke luar kota/.test(f.question));
+    expect(ship!.answer).toContain("biji kopi");
+    expect(ship!.answer).toContain("seluruh Indonesia");
+  });
+
+  // F-A (#259 must-fix): the two axes are independent — an ml+STANDARD
+  // liquid (live inactive SKU espresso-arabica-kintamani-1000ml) ships
+  // nationwide, so the old `unit==='ml' || window` collapse promised a
+  // restriction the backend does not enforce. Same defect class as the
+  // issue, mirrored: page refuses a delivery checkout honors.
+  it("ml+standard liquid ships nationwide — NO Instan/Same-day restriction claim", () => {
+    const liquidStandard = {
+      name: "ESPRESSO ARABICA KINTAMANI 1000ml",
+      description: "<p>Espresso liquid arabica Kintamani, botol 1000ml.</p>",
+      unit: "ml",
+      delivery_window: "standard" as const,
+      product_options: null,
+      product_variants: [
+        { id: "e1", price: 185000, stock_quantity: 10, is_active: true, product_variant_option_values: null },
+      ],
+    };
+    const ship = productFaqs(liquidStandard).find((f) => /dikirim ke luar kota/.test(f.question));
+    expect(ship).toBeDefined();
+    expect(ship!.answer).not.toContain("Instan/Same-day");
+    expect(ship!.answer).not.toContain("Ambil Sendiri");
+    expect(ship!.answer).toContain("seluruh Indonesia");
+  });
+
+  it("bean pack with a same_day window IS zone-restricted (window axis works on non-liquids too)", () => {
+    const beanSameDay = {
+      name: "Biji Kopi Gayo Wine Process",
+      description: "<p>Biji kopi arabica Gayo wine process, sangrai medium.</p>",
+      unit: "gr",
+      delivery_window: "same_day" as const,
+      product_options: null,
+      product_variants: [
+        { id: "g1", price: 145000, stock_quantity: 10, is_active: true, product_variant_option_values: null },
+      ],
+    };
+    const ship = productFaqs(beanSameDay).find((f) => /dikirim ke luar kota/.test(f.question));
+    expect(ship!.answer).toContain("Instan/Same-day");
+    // M-A (review pass 6, #259): no unqualified "Ya" to an out-of-zone buyer,
+    // no map-pin/checkout instruction, no 16:00/18:00 conflation — the
+    // answer states the refusal ("belum bisa dikirim") AND the deferral.
+    expect(ship!.answer).toContain("Di dalam area layanan Instan/Same-day, ya");
+    expect(ship!.answer).toContain("Di luar area itu, produk ini belum bisa dikirim");
+    expect(ship!.answer).toContain("pagi hari kerja berikutnya");
+    expect(ship!.answer).not.toContain("ditandai di peta");
+  });
+
+});
+
+// F-B (#259 must-pin): with the type gate alone the RTD page renders exactly
+// ONE FAQ — FAQPage structured data requires >= 2 questions, so the fix as
+// first cut silently zeroed the #235 intent value and left a broken-looking
+// accordion. Two backend-derived defaults restore the list (price list from
+// live variant data + the same-day RULE in prose, no clock/env hardcode
+// beyond the cutoff label checkout itself reads).
+describe("productFaqs — RTD default FAQs keep FAQPage eligible (issue #258 F-B)", () => {
+  const rtdWithSizes = {
+    name: "KOPI SUSU BLEND 50/50 AGROASTERY",
+    description:
+      "<p>Kopi Susu dengan blend arabica dan robusta dipadukan dengan susu</p><p>takaran saji (175 gr)</p><p>• Creamer 20 gr</p>",
+    unit: "ml",
+    delivery_window: "same_day" as const,
+    product_options: [
+      {
+        id: "o-size",
+        name: "Size",
+        product_option_values: [
+          { id: "s1000", value: "1000 ml" },
+          { id: "s500", value: "500 ml" },
+        ],
+      },
+    ],
+    product_variants: [
+      { id: "v1", price: 60000, discounted_price: 55000, stock_quantity: 10, is_active: true, product_variant_option_values: [{ option_value_id: "s500" }] },
+      { id: "v2", price: 110000, discounted_price: 97900, stock_quantity: 10, is_active: true, product_variant_option_values: [{ option_value_id: "s1000" }] },
+    ],
+  };
+
+  it("RTD bottle renders >= 2 FAQs — FAQPage structured data stays eligible", () => {
+    expect(productFaqs(rtdWithSizes).length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("price FAQ lists BASE prices from live variant data, ascending, no promo arithmetic", () => {
+    const price = productFaqs(rtdWithSizes).find((f) => /Berapa harga/.test(f.question));
+    expect(price).toBeDefined();
+    expect(price!.answer).toContain("500 ml Rp60.000");
+    expect(price!.answer).toContain("1000 ml Rp110.000");
+    expect(price!.answer).not.toContain("97.900");
+  });
+
+  it("availability FAQ states the RULE (cutoff + staffed hours + next-morning), never a clock read", () => {
+    const avail = productFaqs(rtdWithSizes).find((f) => /bisa dikirim hari ini/.test(f.question));
+    expect(avail).toBeDefined();
+    expect(avail!.answer).toContain("sebelum pukul 16:00 WIB");
+    expect(avail!.answer).toContain("hari dan jam operasional");
+    expect(avail!.answer).toContain("pagi hari kerja berikutnya");
+  });
+
+  // P-A (review pass 6, #259): the availability FAQ's cutoff label reads the
+  // SAME env checkout reads — stubbing it must re-label the answer, so a
+  // hardcoded 16:00 in productFaq cannot hide behind green tests.
+  it("availability FAQ cutoff label follows the SAMEDAY_CUTOFF_* env", () => {
+    vi.stubEnv("SAMEDAY_CUTOFF_HOUR", "15");
+    vi.stubEnv("SAMEDAY_CUTOFF_MINUTE", "30");
+    try {
+      const avail = productFaqs(rtdWithSizes).find((f) => /bisa dikirim hari ini/.test(f.question));
+      expect(avail!.answer).toContain("sebelum pukul 15:30 WIB");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("no availability FAQ on an ml+standard liquid (the rule would be false)", () => {
+    const liquidStandard = {
+      ...rtdWithSizes,
+      name: "ESPRESSO ARABICA KINTAMANI 1000ml",
+      delivery_window: "standard" as const,
+    };
+    expect(productFaqs(liquidStandard).some((f) => /bisa dikirim hari ini/.test(f.question))).toBe(false);
+  });
+
+  // G2 (review pass 7, #259): the `anchor && !liquid` gate had zero biting
+  // tests (dropping it stayed green). A liquid with a gram-labelled size
+  // option would co-fire the gram-anchor "per kilo" FAQ and the liquid price
+  // FAQ with identical questions — duplicate React keys / FAQPage mainEntity.
+  it("liquid with a gram-labelled size option gets ONE price question, no 'per kilo' (G2)", () => {
+    const liquidMixedSizes = {
+      name: "KOPI SUSU PAKET HEMAT",
+      description: "<p>Kopi susu siap minum, botol 500 ml dan refill 1000 gram.</p>",
+      unit: "ml",
+      delivery_window: "same_day" as const,
+      product_options: [
+        {
+          id: "o-size",
+          name: "Size",
+          product_option_values: [
+            { id: "s500ml", value: "500 ml" },
+            { id: "s1000g", value: "1000 gram" },
+          ],
+        },
+      ],
+      product_variants: [
+        { id: "vm1", price: 60000, stock_quantity: 10, is_active: true, product_variant_option_values: [{ option_value_id: "s500ml" }] },
+        { id: "vm2", price: 90000, stock_quantity: 10, is_active: true, product_variant_option_values: [{ option_value_id: "s1000g" }] },
+      ],
+    };
+    const qs = productFaqs(liquidMixedSizes).map((f) => f.question);
+    expect(qs.filter((q) => q === "Berapa harga KOPI SUSU PAKET HEMAT?").length).toBe(1);
+    expect(qs.some((q) => /per kilo/.test(q))).toBe(false);
+  });
+
+  // G4 (review pass 7, #259): the zone answer's cutoff/next-morning clauses
+  // are same_day law — instant is NOT cutoff-bound and quotes an empty
+  // courier set outside staffed hours (no next-morning dispatch).
+  it("instant-window product gets the instant law, not the same_day cutoff/deferral clauses (G4)", () => {
+    const instantFixture = {
+      name: "KOPI SUSU INSTANT AREA",
+      description: "<p>Kopi susu siap minum, kirim instan di area layanan.</p>",
+      unit: "ml",
+      delivery_window: "instant" as const,
+      product_options: null,
+      product_variants: [
+        { id: "in1", price: 60000, stock_quantity: 10, is_active: true, product_variant_option_values: null },
+      ],
+    };
+    const ship = productFaqs(instantFixture).find((f) => /dikirim ke luar kota/.test(f.question));
+    expect(ship!.answer).toContain("Di dalam area layanan Instan, ya");
+    expect(ship!.answer).not.toContain("jam cutoff");
+    expect(ship!.answer).not.toContain("pagi hari kerja berikutnya");
+    expect(ship!.answer).toContain("Di luar area itu, produk ini belum bisa dikirim");
+  });
+
+  // R1 (review pass 5, #259): the copy heuristics (gram-per-porsi, resting,
+  // "biji kopi" object) gate on isBeansProduct's NAME/DESC grep — a liquid
+  // whose copy carries bean words with no deny-list token slipped through
+  // all three ("18 g biji kopi", "7-14 hari", "mengirim biji kopi...").
+  // beanTruth = !liquid && isBeansProduct closes the third gate.
+  it("liquid with bean-ish copy NEVER gets bean claims (gram/resting/biji-kopi)", () => {
+    const liquidBeanWords = {
+      name: "ESPRESSO PEKAT ARABICA ROBUSTA",
+      description: "<p>Espresso pekat dari biji arabica dan robusta pilihan, siap minum.</p>",
+      unit: "ml",
+      delivery_window: "standard" as const,
+      product_options: null,
+      product_variants: [
+        { id: "lq1", price: 95000, stock_quantity: 10, is_active: true, product_variant_option_values: null },
+      ],
+    };
+    const faqs = productFaqs(liquidBeanWords);
+    expect(faqs.some((f) => /gram per porsi/.test(f.question))).toBe(false);
+    expect(faqs.some((f) => /resting period/.test(f.question))).toBe(false);
+    const ship = faqs.find((f) => /dikirim ke luar kota/.test(f.question));
+    expect(ship!.answer).not.toContain("biji kopi");
+    expect(ship!.answer).toContain("seluruh Indonesia");
   });
 });

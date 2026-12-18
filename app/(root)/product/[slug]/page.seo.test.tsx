@@ -167,6 +167,92 @@ describe("5050 PDP — brew guide link", () => {
   });
 });
 
+// P-B (review pass 6, #259): the RSC wiring — same_day product → await
+// getShopSettings() → pdpSameDayPromise(await …, wibNow()) → banner chip —
+// had zero biting tests: removing the predicate, the await, or wibNow() all
+// stayed green. This pins the resolved promise TEXT in the rendered HTML
+// under a frozen clock: Monday 10:00 WIB inside staffed hours + before the
+// env cutoff → the dispatch-now promise; the standard-window same fixture →
+// no promise at all. getShopSettings is NOT mocked — the real read's error
+// ladder falls back to DEFAULT_SHOP_SETTINGS (Mon–Sat 09:00–18:00), the same
+// behavior route tests already run on.
+describe("product PDP — same_day banner promise RSC wiring (issue #258 P-B)", () => {
+  const rtdFixture = {
+    ...structuredClone(mockProduct),
+    slug: "kopi-susu-wired",
+    name: "KOPI SUSU BLEND 50/50 AGROASTERY",
+    unit: "ml",
+    delivery_window: "same_day",
+    description: "<p>Kopi Susu siap minum — blend arabica dan robusta dengan susu.</p>",
+    product_options: [
+      {
+        id: "o-size",
+        name: "Size",
+        display_order: 0,
+        product_option_values: [
+          { id: "s500", value: "500 ml", display_order: 0 },
+          { id: "s1000", value: "1000 ml", display_order: 1 },
+        ],
+      },
+    ],
+    product_variants: [
+      { id: "vw1", sku: "KS-500", name: "500 ml", price: 60000, discounted_price: undefined, compare_at_price: null, stock_quantity: 10, is_active: true, images: [], weight_grams: 500, ship_weight_grams: 550, display_order: 0, product_variant_option_values: [{ option_value_id: "s500" }] },
+      { id: "vw2", sku: "KS-1L", name: "1000 ml", price: 110000, discounted_price: undefined, compare_at_price: null, stock_quantity: 10, is_active: true, images: [], weight_grams: 1000, ship_weight_grams: 1050, display_order: 1, product_variant_option_values: [{ option_value_id: "s1000" }] },
+    ],
+  };
+
+  // G1 (review pass 7, #259): freeze UTC-expressed instants — a host-local
+  // Date reads as 17:00 WIB on a UTC runner (GitHub CI) and the suite goes
+  // red for a non-code reason. Date.UTC(2026,11,21,3) === Monday 10:00 WIB
+  // on every host.
+  const MON_10_WIB = new Date(Date.UTC(2026, 11, 21, 3, 0, 0)); // Mon 10:00 WIB
+  // G3 (review pass 7, #259): the eligible-instant assertion alone is
+  // byte-identical to the pre-fix hardcoded banner — re-hardcoding
+  // sameDayPromise would pass. Thu 20:48 WIB (the issue's own live repro)
+  // must render the DEFERRED text instead.
+  const THU_2048_WIB = new Date(Date.UTC(2026, 11, 24, 13, 48, 0)); // Thu 20:48 WIB
+
+  it("same_day product renders the resolved dispatch-now promise in the HTML", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(MON_10_WIB);
+      vi.mocked(getProductBySlug).mockResolvedValue(rtdFixture as never);
+      const html = await renderPage("kopi-susu-wired");
+      expect(html).toContain("Harus tiba hari ini");
+      expect(html).toContain("pesan sebelum 16:00 WIB");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("same_day product past close renders the DEFERRED promise, not the hardcoded banner (G3)", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(THU_2048_WIB); // Thu 20:48 WIB — the issue's live repro instant
+      vi.mocked(getProductBySlug).mockResolvedValue(rtdFixture as never);
+      const html = await renderPage("kopi-susu-wired");
+      expect(html).not.toContain("Harus tiba hari ini");
+      expect(html).toContain("Pesan kapan saja");
+      expect(html).toContain("Dikirim besok pagi");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a standard-window product renders NO promise (the wiring is gated)", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(MON_10_WIB);
+      const standard = { ...rtdFixture, delivery_window: "standard" };
+      vi.mocked(getProductBySlug).mockResolvedValue(standard as never);
+      const html = await renderPage("kopi-susu-wired");
+      expect(html).not.toContain("Harus tiba hari ini");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 /** Minimal dt collector: the PDP FAQ renders <dl><dt>question</dt>...</dl>. */
 class JSDOMWrapper {
   private dts: string[];
