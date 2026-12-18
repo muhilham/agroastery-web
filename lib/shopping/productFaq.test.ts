@@ -506,6 +506,57 @@ describe("productFaqs — RTD default FAQs keep FAQPage eligible (issue #258 F-B
     expect(productFaqs(liquidStandard).some((f) => /bisa dikirim hari ini/.test(f.question))).toBe(false);
   });
 
+  // G2 (review pass 7, #259): the `anchor && !liquid` gate had zero biting
+  // tests (dropping it stayed green). A liquid with a gram-labelled size
+  // option would co-fire the gram-anchor "per kilo" FAQ and the liquid price
+  // FAQ with identical questions — duplicate React keys / FAQPage mainEntity.
+  it("liquid with a gram-labelled size option gets ONE price question, no 'per kilo' (G2)", () => {
+    const liquidMixedSizes = {
+      name: "KOPI SUSU PAKET HEMAT",
+      description: "<p>Kopi susu siap minum, botol 500 ml dan refill 1000 gram.</p>",
+      unit: "ml",
+      delivery_window: "same_day" as const,
+      product_options: [
+        {
+          id: "o-size",
+          name: "Size",
+          product_option_values: [
+            { id: "s500ml", value: "500 ml" },
+            { id: "s1000g", value: "1000 gram" },
+          ],
+        },
+      ],
+      product_variants: [
+        { id: "vm1", price: 60000, stock_quantity: 10, is_active: true, product_variant_option_values: [{ option_value_id: "s500ml" }] },
+        { id: "vm2", price: 90000, stock_quantity: 10, is_active: true, product_variant_option_values: [{ option_value_id: "s1000g" }] },
+      ],
+    };
+    const qs = productFaqs(liquidMixedSizes).map((f) => f.question);
+    expect(qs.filter((q) => q === "Berapa harga KOPI SUSU PAKET HEMAT?").length).toBe(1);
+    expect(qs.some((q) => /per kilo/.test(q))).toBe(false);
+  });
+
+  // G4 (review pass 7, #259): the zone answer's cutoff/next-morning clauses
+  // are same_day law — instant is NOT cutoff-bound and quotes an empty
+  // courier set outside staffed hours (no next-morning dispatch).
+  it("instant-window product gets the instant law, not the same_day cutoff/deferral clauses (G4)", () => {
+    const instantFixture = {
+      name: "KOPI SUSU INSTANT AREA",
+      description: "<p>Kopi susu siap minum, kirim instan di area layanan.</p>",
+      unit: "ml",
+      delivery_window: "instant" as const,
+      product_options: null,
+      product_variants: [
+        { id: "in1", price: 60000, stock_quantity: 10, is_active: true, product_variant_option_values: null },
+      ],
+    };
+    const ship = productFaqs(instantFixture).find((f) => /dikirim ke luar kota/.test(f.question));
+    expect(ship!.answer).toContain("Di dalam area layanan Instan, ya");
+    expect(ship!.answer).not.toContain("jam cutoff");
+    expect(ship!.answer).not.toContain("pagi hari kerja berikutnya");
+    expect(ship!.answer).toContain("Di luar area itu, produk ini belum bisa dikirim");
+  });
+
   // R1 (review pass 5, #259): the copy heuristics (gram-per-porsi, resting,
   // "biji kopi" object) gate on isBeansProduct's NAME/DESC grep — a liquid
   // whose copy carries bean words with no deny-list token slipped through

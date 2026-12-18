@@ -201,10 +201,21 @@ describe("product PDP — same_day banner promise RSC wiring (issue #258 P-B)", 
     ],
   };
 
+  // G1 (review pass 7, #259): freeze UTC-expressed instants — a host-local
+  // Date reads as 17:00 WIB on a UTC runner (GitHub CI) and the suite goes
+  // red for a non-code reason. Date.UTC(2026,11,21,3) === Monday 10:00 WIB
+  // on every host.
+  const MON_10_WIB = new Date(Date.UTC(2026, 11, 21, 3, 0, 0)); // Mon 10:00 WIB
+  // G3 (review pass 7, #259): the eligible-instant assertion alone is
+  // byte-identical to the pre-fix hardcoded banner — re-hardcoding
+  // sameDayPromise would pass. Thu 20:48 WIB (the issue's own live repro)
+  // must render the DEFERRED text instead.
+  const THU_2048_WIB = new Date(Date.UTC(2026, 11, 24, 13, 48, 0)); // Thu 20:48 WIB
+
   it("same_day product renders the resolved dispatch-now promise in the HTML", async () => {
     vi.useFakeTimers();
     try {
-      vi.setSystemTime(new Date(2026, 11, 21, 10, 0, 0)); // Monday 10:00 WIB
+      vi.setSystemTime(MON_10_WIB);
       vi.mocked(getProductBySlug).mockResolvedValue(rtdFixture as never);
       const html = await renderPage("kopi-susu-wired");
       expect(html).toContain("Harus tiba hari ini");
@@ -214,10 +225,24 @@ describe("product PDP — same_day banner promise RSC wiring (issue #258 P-B)", 
     }
   });
 
+  it("same_day product past close renders the DEFERRED promise, not the hardcoded banner (G3)", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(THU_2048_WIB); // Thu 20:48 WIB — the issue's live repro instant
+      vi.mocked(getProductBySlug).mockResolvedValue(rtdFixture as never);
+      const html = await renderPage("kopi-susu-wired");
+      expect(html).not.toContain("Harus tiba hari ini");
+      expect(html).toContain("Pesan kapan saja");
+      expect(html).toContain("Dikirim besok pagi");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("a standard-window product renders NO promise (the wiring is gated)", async () => {
     vi.useFakeTimers();
     try {
-      vi.setSystemTime(new Date(2026, 11, 21, 10, 0, 0)); // Monday 10:00 WIB
+      vi.setSystemTime(MON_10_WIB);
       const standard = { ...rtdFixture, delivery_window: "standard" };
       vi.mocked(getProductBySlug).mockResolvedValue(standard as never);
       const html = await renderPage("kopi-susu-wired");

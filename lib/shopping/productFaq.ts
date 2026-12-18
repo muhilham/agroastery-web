@@ -368,6 +368,16 @@ export function productFaqs(
     }
   }
 
+  // G4 (review pass 7, #259): the cutoff/next-morning clauses are SAME_DAY
+  // law only — settings.ts ("NOT cutoff-bound") and deliveryWindow.ts
+  // (outside staffed hours instant quotes an empty courier set, no
+  // next-morning dispatch) say the opposite for instant. Keyed on the
+  // window; instant gets its own truthful sentence.
+  const zoneAnswer =
+    product.delivery_window === "instant"
+      ? `Di dalam area layanan Instan, ya — ${product.name} dikirim di hari yang sama oleh kurir Instan selama order masuk pada jam operasional. Di luar area itu, produk ini belum bisa dikirim; di luar jam operasional, kurir Instan belum tersedia — pilih Ambil Sendiri atau pesan kembali pada jam operasional berikutnya.`
+      : `Di dalam area layanan Instan/Same-day, ya — ${product.name} dikirim sampai hari yang sama bila order masuk sebelum jam cutoff pada jam operasional. Di luar area itu, produk ini belum bisa dikirim; di luar jam same-day, pesanan dikirim pagi hari kerja berikutnya atau pilih Ambil Sendiri.`;
+
   faqs.push({
     question: `Apakah ${product.name} dikirim ke luar kota?`,
     // Issue #258: the shipping answer must match what checkout honors and
@@ -384,11 +394,9 @@ export function productFaqs(
     // FAQ answer. The answer states the refusal AND the deferral without
     // conflating the 16:00 cutoff with the 18:00 close (A8: 16:00–18:00 is
     // inside operating hours yet defers to the next morning).
-    answer: zoneRestricted
-      ? `Di dalam area layanan Instan/Same-day, ya — ${product.name} dikirim sampai hari yang sama bila order masuk sebelum jam cutoff pada jam operasional. Di luar area itu, produk ini belum bisa dikirim; di luar jam same-day, pesanan dikirim pagi hari kerja berikutnya atau pilih Ambil Sendiri.`
-      : beanTruth
-        ? "Ya, Agroastery mengirim biji kopi ke seluruh Indonesia lewat kurir yang tersedia di checkout. Pesanan mulai diproses setelah pembayaran berhasil."
-        : "Ya, dikirim ke seluruh Indonesia lewat kurir pilihan di checkout. Pesanan mulai diproses setelah pembayaran berhasil.",
+    answer: zoneRestricted ? zoneAnswer : beanTruth
+      ? "Ya, Agroastery mengirim biji kopi ke seluruh Indonesia lewat kurir yang tersedia di checkout. Pesanan mulai diproses setelah pembayaran berhasil."
+      : "Ya, dikirim ke seluruh Indonesia lewat kurir pilihan di checkout. Pesanan mulai diproses setelah pembayaran berhasil.",
   });
 
   if (beanTruth) {
