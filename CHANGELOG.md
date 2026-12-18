@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.41.0](https://github.com/muhilham/agroastery-web/compare/v0.40.0...v0.41.0) (2026-12-18)
+
+
+### Features
+
+* **checkout:** per-courier subsidy strike + totals bar that adds up ([#255](https://github.com/muhilham/agroastery-web/issues/255)) ([#256](https://github.com/muhilham/agroastery-web/issues/256)) ([0205b34](https://github.com/muhilham/agroastery-web/commit/0205b34e8937b4ff39abd6704db73012b8e89bda))
+
+
+### Bug Fixes
+
+* **products:** RTD PDP tells the truth — FAQ type gate, live same-day promise, mobile qty, discount+subsidy chips ([#259](https://github.com/muhilham/agroastery-web/issues/259)) ([3ff16b8](https://github.com/muhilham/agroastery-web/commit/3ff16b8c52342434064e731667d548dab90b3af2))
+
 ## [0.40.0](https://github.com/muhilham/agroastery-web/compare/v0.39.0...v0.40.0) (2026-12-12)
 
 
