@@ -7,7 +7,7 @@
  * Whole Beans is preferred as the reference price within a size so grind
  * surcharges never skew the table.
  */
-import type { SupabaseProduct } from "@/types/product";
+import type { SupabaseProduct, SupabaseProductVariant } from "@/types/product";
 import { numberToIdr } from "@/lib/numberToIdr";
 
 export type PackPrice = { grams: number; price: number };
@@ -30,6 +30,33 @@ export function parseSizeGrams(value: string): number | null {
   const amount = Number.parseFloat(match[1].replace(",", "."));
   if (!Number.isFinite(amount) || amount <= 0) return null;
   return match[2].toLowerCase() === "kg" ? amount * 1000 : amount;
+}
+
+/**
+ * This variant's size in grams, resolved through the SAME /size|ukuran/i
+ * axis match purchasablePackPrices uses — shared catalog/PDP title parity
+ * (the Meta feed title, issue #260, must describe the variant the buyer
+ * lands on). Null when the product has no size axis or the value doesn't
+ * parse ("Pouch", merchandise units, etc.).
+ */
+export function variantSizeGrams(
+  product: SupabaseProduct,
+  variant: SupabaseProductVariant
+): number | null {
+  const valueIndex = new Map<string, { option: string; value: string }>();
+  for (const option of product.product_options ?? []) {
+    for (const value of option.product_option_values ?? []) {
+      valueIndex.set(value.id, { option: option.name, value: value.value });
+    }
+  }
+  for (const link of variant.product_variant_option_values ?? []) {
+    const info = valueIndex.get(link.option_value_id);
+    if (!info) continue;
+    if (SIZE_OPTION_RE.test(info.option)) {
+      return parseSizeGrams(info.value);
+    }
+  }
+  return null;
 }
 
 export function isArabicaProduct(product: SupabaseProduct): boolean {

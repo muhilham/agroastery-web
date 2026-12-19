@@ -32,6 +32,13 @@ export default function robots(): MetadataRoute.Robots {
         disallow: ["/api/", "/checkout/", "/track/", "/account/", "/orders/", "/login/"],
       },
       {
+        // Issue #260: Meta's scheduled catalog feed fetch — the default rule
+        // below disallows /api/, which these agents would inherit, refusing
+        // the GET /api/meta/catalog.csv fetch. Allow ONLY the feed path.
+        userAgent: ["MetaExternalAgent", "facebookexternalhit", "Facebot"],
+        allow: ["/api/meta/"],
+      },
+      {
         // Default: all other bots (incl. Googlebot — no explicit rule means it
         // inherits this one).
         // Issue #177: /checkout/ is deliberately NOT disallowed anymore —
