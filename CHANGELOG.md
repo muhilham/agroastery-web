@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.42.0](https://github.com/muhilham/agroastery-web/compare/v0.41.0...v0.42.0) (2026-12-19)
+
+
+### Features
+
+* **catalog:** Meta scheduled product feed — GET /api/meta/catalog.csv (closes [#260](https://github.com/muhilham/agroastery-web/issues/260)) ([#261](https://github.com/muhilham/agroastery-web/issues/261)) ([c6c9194](https://github.com/muhilham/agroastery-web/commit/c6c9194e3dca4c630fb69b7ec66977985627c730))
+
 ## [0.41.0](https://github.com/muhilham/agroastery-web/compare/v0.40.0...v0.41.0) (2026-12-18)
 
 
