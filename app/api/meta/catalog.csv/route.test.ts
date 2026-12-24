@@ -38,7 +38,7 @@ const productFixture: SupabaseProduct = {
   images: [{ url: "https://cdn.agroastery.com/gayo.jpg" }],
   image_url: null,
   is_active: true,
-  is_global: false,
+  is_global: true,
   is_global_discountable: false,
   total_sold_count: 0,
   product_options: [],
@@ -113,5 +113,23 @@ describe("GET /api/meta/catalog.csv", () => {
     expect(await res.text()).toBe(
       "id,item_group_id,title,description,link,image_link,availability,price,sale_price,condition,identifier_exists,brand,product_type"
     );
+  });
+
+  it("never carries private (is_global=false) rows even if the mocked source leaks them (#264 defense-in-depth)", async () => {
+    const privateLeak = {
+      ...productFixture,
+      id: "p-palum",
+      name: "Biji Kopi Essential 46 - PALUM",
+      slug: "biji-kopi-essential-es46-palum",
+      is_global: false,
+    };
+    getProductsResult.mockResolvedValue({ ok: true, products: [privateLeak, productFixture] });
+
+    const res = await GET();
+    const csv = await res.text();
+    expect(res.status).toBe(200);
+    expect(csv).not.toContain("p-palum");
+    expect(csv).not.toContain("PALUM");
+    expect(csv.split("\r\n")).toHaveLength(3); // header + 2 rows of the GLOBAL product only
   });
 });

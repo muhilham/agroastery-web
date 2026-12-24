@@ -154,6 +154,12 @@ export function buildCatalogRow(
 export function buildCatalogRows(products: SupabaseProduct[], siteUrl: string): CatalogRow[] {
   const rows: CatalogRow[] = [];
   for (const product of products) {
+    // Issue #264: defense-in-depth at the feed's own choke point — the
+    // shared getter filters private/inactive products, but a future refactor
+    // that swaps the source must not leak client-specific SKUs to Meta's
+    // commerce catalog. Private product orderability is separately 400'd in
+    // the checkout route.
+    if (product.is_active !== true || product.is_global !== true) continue;
     for (const variant of product.product_variants ?? []) {
       if (!variant.is_active) continue; // payload still carries inactive variants
       rows.push(buildCatalogRow(product, variant, siteUrl));

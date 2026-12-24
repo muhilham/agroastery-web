@@ -103,6 +103,12 @@ export async function getProductsResult(): Promise<ProductsResult> {
       .from("products")
       .select(PRODUCT_SELECT)
       .eq("is_active", true)
+      // Issue #264: is_global is the web-visibility switch (global = retail
+      // shelf, listed on agroastery.com + /katalog + the Meta feed; private =
+      // per-client portal SKU). The storefront never honored it — 26 active
+      // private SKUs were publicly listed AND orderable. Private products
+      // must not reach ANY browsable/orderable surface.
+      .eq("is_global", true)
       .not("slug", "is", null)
       .order("name"),
     getActiveGlobalDiscounts(),
@@ -142,6 +148,9 @@ export async function getProductBySlug(slug: string): Promise<SupabaseProduct | 
     .select(PRODUCT_SELECT)
     .eq("slug", slug)
     .eq("is_active", true)
+    // Issue #264: private (client-specific) slugs 404 on the PDP — same
+    // visibility law as the listing. null → the page renders notFound().
+    .eq("is_global", true)
     .single();
 
   if (error) {

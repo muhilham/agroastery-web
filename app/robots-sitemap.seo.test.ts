@@ -16,17 +16,29 @@
  */
 import { describe, it, expect, vi } from "vitest";
 
-vi.mock("@/lib/supabase/server", () => ({
-  createSupabaseAdminClient: vi.fn(() => ({
-    from: () => ({
-      select: () => ({
-        eq: () => ({
-          not: () => Promise.resolve({ data: [] }),
-        }),
+vi.mock("@/lib/supabase/server", () => {
+  // Chainable builder recording .eq() filters — the sitemap visibility law
+  // (#264) is Supabase-side, so the test pins the QUERY SHAPE. Shared array:
+  // every createSupabaseAdminClient() call records into the same list.
+  const eqCalls: Array<[string, unknown]> = [];
+  return {
+    createSupabaseAdminClient: vi.fn(() => ({
+      eqCalls,
+      from: () => ({
+        select: () => {
+          const builder: Record<string, unknown> = {
+            eq: (col: string, val: unknown) => {
+              eqCalls.push([col, val]);
+              return builder;
+            },
+            not: () => Promise.resolve({ data: [], error: null }),
+          };
+          return builder;
+        },
       }),
-    }),
-  })),
-}));
+    })),
+  };
+});
 
 import robots from "@/app/robots";
 import sitemap from "@/app/sitemap";
@@ -127,5 +139,17 @@ describe("sitemap — excludes noindex pages (issue #177)", () => {
     // Homepage + core indexable pages remain.
     expect(urls.some((u) => u.endsWith("/katalog"))).toBe(true);
     expect(urls.some((u) => u.endsWith("/konsultasi"))).toBe(true);
+  });
+});
+
+describe("sitemap — is_global visibility law (issue #264)", () => {
+  it("product query filters on is_active=true AND is_global=true", async () => {
+    await sitemap();
+    const { createSupabaseAdminClient } = await import("@/lib/supabase/server");
+    const client = createSupabaseAdminClient() as unknown as {
+      eqCalls: Array<[string, unknown]>;
+    };
+    expect(client.eqCalls).toContainEqual(["is_active", true]);
+    expect(client.eqCalls).toContainEqual(["is_global", true]);
   });
 });
