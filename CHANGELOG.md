@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.42.1](https://github.com/muhilham/agroastery-web/compare/v0.42.0...v0.42.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* **products:** storefront honors is_global — private client SKUs are neither listed nor orderable (closes [#264](https://github.com/muhilham/agroastery-web/issues/264)) ([#265](https://github.com/muhilham/agroastery-web/issues/265)) ([a5d8745](https://github.com/muhilham/agroastery-web/commit/a5d874588a66a7d43ee7ac03519aeed6d9bb8bd1))
+
+
+### Documentation
+
+* **migrations:** declare agr-ops schema ownership, fix 058 claims, add README ([#263](https://github.com/muhilham/agroastery-web/issues/263)) ([95dadc5](https://github.com/muhilham/agroastery-web/commit/95dadc5e6cbe51ad2060ab3ec95c2715d74c6436))
+
 ## [0.42.0](https://github.com/muhilham/agroastery-web/compare/v0.41.0...v0.42.0) (2026-12-19)
 
 
