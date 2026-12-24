@@ -11,9 +11,10 @@ by any pipeline, and no new migration files may be added here.
    `supabase/migrations/` journal. They reach production through agr-ops' CI
    migrate loop on agr-ops' next release tag — not through a web deploy.
 2. **The files here (001–008, 057, 058) are historical reference only.**
-   They document what was applied to prod by hand during the early days of the
-   storefront. NEVER add a new migration file to this directory; open the
-   change in the agr-ops journal instead.
+   They document what was applied to prod by hand, outside any journal —
+   001–008 in the early days of the storefront, 057 in Sep 2026, 058 on
+   2026-12-14 during the #254 incident fix. NEVER add a new migration file
+   to this directory; open the change in the agr-ops journal instead.
 3. **`supabase db push` is forbidden against this project.** This directory is
    not a replayable migration history — it would attempt to replay 001… against
    the production database, which was assembled by hand.
