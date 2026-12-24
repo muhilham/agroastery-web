@@ -24,6 +24,10 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     .from("products")
     .select("slug, updated_at")
     .eq("is_active", true)
+    // Issue #264: the sitemap must not advertise private (client-specific)
+    // SKUs — all 26 active-private PDPs were live in sitemap.xml. Same
+    // visibility law as the listing/PDP/feed.
+    .eq("is_global", true)
     .not("slug", "is", null);
 
   const productPages: MetadataRoute.Sitemap = (products ?? []).map(

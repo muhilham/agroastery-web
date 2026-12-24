@@ -46,7 +46,7 @@ function product(overrides: Partial<SupabaseProduct>): SupabaseProduct {
     images: [{ url: "https://cdn.agroastery.com/p.jpg" }],
     image_url: null,
     is_active: true,
-    is_global: false,
+    is_global: true,
     is_global_discountable: false,
     total_sold_count: 0,
     product_options: [],
@@ -103,6 +103,21 @@ describe("mapping rules", () => {
     const rows = buildCatalogRows([withInactive], SITE);
     expect(rows).toHaveLength(2);
     expect(rows.map((r) => r.id)).toEqual(["AG-250", "AG-1000"]);
+  });
+
+  it("issue #264 defense-in-depth: private (is_global=false) products never reach a row, even if a caller bypasses the shared getter", () => {
+    const privateProduct = product({
+      id: "p-palum",
+      name: "Biji Kopi Essential 46 - PALUM",
+      slug: "biji-kopi-essential-es46-palum",
+      is_global: false,
+      product_variants: [variant({ id: "v-palum", sku: "PALUM-1", is_active: true })],
+    });
+    const inactive = product({ id: "p-off", slug: "off", is_active: false });
+    const rows = buildCatalogRows([privateProduct, inactive, gayo], SITE);
+    // gayo contributes its 2 active variants; private/inactive contribute ZERO
+    expect(rows.map((r) => r.item_group_id)).toEqual(["p-gayo", "p-gayo"]);
+    expect(JSON.stringify(rows)).not.toContain("PALUM");
   });
 
   it("id = sku ?? variant.id (NOT the OG productId fallback — multi-variant collision guard)", () => {

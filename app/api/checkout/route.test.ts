@@ -151,7 +151,7 @@ describe("POST /api/checkout", () => {
         return { select: () => ({ in: () => Promise.resolve({ data: [{ id: "11111111-1111-1111-1111-111111111111", product_id: "p1", sku: "SKU1", price: 100000, ship_weight_grams: 500, stock_quantity: 10, is_active: true }], error: null }) }) };
       }
       if (table === "products") {
-        return { select: () => ({ in: () => Promise.resolve({ data: [{ id: "p1", name: "Kopi Arabika", is_global: true, is_global_discountable: true }], error: null }) }) };
+        return { select: () => ({ in: () => Promise.resolve({ data: [{ id: "p1", name: "Kopi Arabika", is_active: true, is_global: true, is_global_discountable: true }], error: null }) }) };
       }
       if (table === "product_variant_option_values") {
         return { select: () => ({ in: () => Promise.resolve({ data: [], error: null }) }) };
@@ -218,6 +218,51 @@ describe("POST /api/checkout", () => {
     // no order inserted, no payment session
     expect(mockDecrementStock).not.toHaveBeenCalled();
     expect(mockCreateQrisPaymentSession).not.toHaveBeenCalled();
+  });
+
+  // ---- Issue #264: visibility is orderable-ness (server-side gate) ----
+
+  function dbWithProductRow(row: Record<string, unknown> | null) {
+    mockHappyDb();
+    const base = mockFrom.getMockImplementation()!;
+    mockFrom.mockImplementation((table: string) => {
+      if (table === "products") {
+        return {
+          select: () => ({
+            in: () => Promise.resolve({ data: row ? [row] : [], error: null }),
+          }),
+        };
+      }
+      return base(table);
+    });
+  }
+
+  it("400 PRODUCT_UNAVAILABLE when a cart item's product is private (is_global=false) — the PALUM leak (#264)", async () => {
+    dbWithProductRow({ id: "p1", name: "Biji Kopi Essential 46 - PALUM", is_active: true, is_global: false, is_global_discountable: false });
+
+    const res = await POST(checkoutReq(deliveryBody));
+    expect(res.status).toBe(400);
+    const json = await res.json();
+    expect(json.code).toBe("PRODUCT_UNAVAILABLE");
+    // the guard is the actual gate: no stock decrement, no payment session
+    expect(mockDecrementStock).not.toHaveBeenCalled();
+    expect(mockCreateQrisPaymentSession).not.toHaveBeenCalled();
+  });
+
+  it("400 PRODUCT_UNAVAILABLE when the product row is inactive (#264)", async () => {
+    dbWithProductRow({ id: "p1", name: "X", is_active: false, is_global: true, is_global_discountable: false });
+
+    const res = await POST(checkoutReq(deliveryBody));
+    expect(res.status).toBe(400);
+    expect((await res.json()).code).toBe("PRODUCT_UNAVAILABLE");
+  });
+
+  it("400 PRODUCT_UNAVAILABLE when the variant's product row is missing from the products read (fail-closed, #264)", async () => {
+    dbWithProductRow(null);
+
+    const res = await POST(checkoutReq(deliveryBody));
+    expect(res.status).toBe(400);
+    expect((await res.json()).code).toBe("PRODUCT_UNAVAILABLE");
   });
 
   // #151: Biteship hides geo-dispatch couriers (instant/sameday) without
@@ -329,7 +374,7 @@ describe("POST /api/checkout", () => {
         return {
           select: () => ({
             in: () => Promise.resolve({
-              data: [{ id: "p1", name: "Kopi Arabika", is_global: true, is_global_discountable: true }],
+              data: [{ id: "p1", name: "Kopi Arabika", is_active: true, is_global: true, is_global_discountable: true }],
               error: null,
             }),
           }),
@@ -447,7 +492,7 @@ describe("POST /api/checkout", () => {
         return {
           select: () => ({
             in: () => Promise.resolve({
-              data: [{ id: "p1", name: "Kopi Arabika", is_global: true, is_global_discountable: true }],
+              data: [{ id: "p1", name: "Kopi Arabika", is_active: true, is_global: true, is_global_discountable: true }],
               error: null,
             }),
           }),
@@ -545,6 +590,7 @@ describe("POST /api/checkout", () => {
                   {
                     id: "p1",
                     name: "Kopi Gayo",
+                    is_active: true,
                     is_global: true,
                     is_global_discountable: true,
                     delivery_window: window,

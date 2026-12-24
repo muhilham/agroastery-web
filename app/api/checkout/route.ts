@@ -89,7 +89,7 @@ export async function POST(request: NextRequest) {
     const [{ data: dbProducts, error: productsError }, { data: dbOptionValues }, globalDiscounts, allProductDiscounts] = await Promise.all([
       admin
         .from("products")
-        .select("id, name, is_global, is_global_discountable, delivery_window, shipping_subsidy")
+        .select("id, name, is_active, is_global, is_global_discountable, delivery_window, shipping_subsidy")
         .in("id", productIds),
       admin
         .from("product_variant_option_values")
@@ -111,6 +111,27 @@ export async function POST(request: NextRequest) {
     }
     const productMap = new Map((dbProducts ?? []).map((p) => [p.id, p.name as string]));
     const productDiscountableMap = new Map((dbProducts ?? []).map((p) => [p.id, p.is_global_discountable ?? p.is_global ?? false]));
+    // Issue #264: visibility is ORDERABLE-NESS. The storefront filters hide
+    // private (client-specific) SKUs from listing/PDP/sitemap/feed, but a
+    // persisted localStorage cart or a direct API POST must not be able to
+    // order one either — this server-side gate is the actual law. A product
+    // row missing from a SUCCESSFUL products read, inactive, or
+    // is_global=false is 400 PRODUCT_UNAVAILABLE. On a products-READ ERROR
+    // (dbProducts null) the guard is skipped — pickup carts only (#248's
+    // scoped-guard contract: read failures must not 500 legit pickup carts);
+    // Biteship carts already 500 above on the same error.
+    if (dbProducts) {
+      const unavailableProduct = productIds.find((pid) => {
+        const row = dbProducts.find((p) => p.id === pid);
+        return !row || row.is_active !== true || row.is_global !== true;
+      });
+      if (unavailableProduct) {
+        return NextResponse.json(
+          { error: "Produk tidak tersedia", code: "PRODUCT_UNAVAILABLE" },
+          { status: 400 }
+        );
+      }
+    }
     // #248: cart window from the SERVER's own variantIds->products read (most
     // restrictive wins) — the client's value is never trusted, and a cart
     // mutated between the client window-fetch and submit is covered here.
