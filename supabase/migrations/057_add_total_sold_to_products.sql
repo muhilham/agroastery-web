@@ -1,3 +1,5 @@
+-- LEGACY / HISTORICAL REFERENCE ONLY: the shared prod DB schema is owned by muhilham/agr-ops —
+-- this column is journaled there as 042_add_total_sold_to_products.sql (+ upkeep 052_product_sold_counts.sql).
 -- Rename: add total_sold_count to products table
 -- Purpose: denormalized aggregate sold units per product (all channels).
 -- Updated by periodic sync job, not computed per-request.
