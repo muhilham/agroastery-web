@@ -15,6 +15,8 @@ import { useRouter } from "next/navigation";
 
 import type { SupabaseProduct, SupabaseProductVariant } from "@/types/product";
 import { findMatchingVariant, getMinPrice, getMinOriginalPrice, getProductImageUrl, getVariantImageUrl } from "@/lib/supabase/queries/productUtils";
+import { roastFreshnessView } from "@/lib/shopping/roastFreshness";
+import type { ProductRoastInfo } from "@/lib/supabase/queries/products";
 import { useCart } from "@/lib/hooks/useCart";
 import { formatSoldCount, formatAllChannelSold } from "@/lib/utils/formatSoldCount";
 
@@ -50,9 +52,16 @@ type Props = {
    * FAQPage JSON-LD by page.tsx from the SAME array — Google parity rule.
    */
   faqs?: { question: string; answer: string }[];
+  /**
+   * Issue #220: the roast-freshness row from the anon RPC product_roast_info
+   * (agr-ops migration 108), fetched server-side by page.tsx. `null` (fetch
+   * failed / non-coffee / incomplete) renders nothing - the PDP never fails
+   * or promises freshness the data cannot back.
+   */
+  roastInfo?: ProductRoastInfo | null;
 };
 
-const SupabaseProductDetail = ({ product, initialSelection, aggregateSoldCount = null, faqs = [], sameDayPromise = null }: Props) => {
+const SupabaseProductDetail = ({ product, initialSelection, aggregateSoldCount = null, faqs = [], sameDayPromise = null, roastInfo = null }: Props) => {
   const router = useRouter();
   const OPTIONS: EmblaOptionsType = {};
   const { addToCart } = useCart();
@@ -190,6 +199,10 @@ const SupabaseProductDetail = ({ product, initialSelection, aggregateSoldCount =
   // All-channel sold badge: prefer aggregate when available; fall back to legacy.
   const showAllChannelBadge = aggregateSoldCount != null && aggregateSoldCount > 0;
 
+  // Issue #220: roast-freshness card view, derived from the server-fetched
+  // RPC row (null -> hidden; the PDP never promises freshness unbacked).
+  const roastView = roastFreshnessView(roastInfo, product.name);
+
   const trackedViewItemSlugRef = useRef<string | null>(null);
   useEffect(() => {
     if (!matchedVariant) return;
@@ -265,6 +278,35 @@ const SupabaseProductDetail = ({ product, initialSelection, aggregateSoldCount =
               <div className="inline-block self-start px-2 py-0.5 bg-amber-500/10 border border-amber-500/30 rounded-full mb-4">
                 <span className="text-[11px] tablet:text-xs text-amber-300 font-medium tracking-wide">
                   {sameDayPromise}
+                </span>
+              </div>
+            )}
+            {/* Issue #220: roast freshness - rendered only when the RPC backs
+                every claim (complete); incomplete shows the neutral "being
+                prepared" line, none/failed fetch renders nothing. */}
+            {roastView.kind === "complete" && (
+              <div
+                data-testid="roast-freshness"
+                className="inline-block self-start px-3 py-2 bg-primary/10 border border-primary/30 rounded-xl mb-4"
+              >
+                <div className="text-xs tablet:text-sm text-primary font-semibold tracking-wide">
+                  {roastView.dateLine} · {roastView.ageLine}
+                </div>
+                <Link
+                  href={roastView.trackHref}
+                  className="inline-block mt-0.5 py-1 pr-2 text-[11px] tablet:text-xs text-primary/90 hover:text-primary transition-colors underline underline-offset-2 decoration-primary/40"
+                >
+                  Cek roast age
+                </Link>
+              </div>
+            )}
+            {roastView.kind === "pending" && (
+              <div
+                data-testid="roast-freshness-pending"
+                className="inline-block self-start px-2 py-0.5 bg-stone-400/10 border border-stone-400/30 rounded-full mb-4"
+              >
+                <span className="text-[11px] tablet:text-xs text-[#ccc4a9] font-medium tracking-wide">
+                  {roastView.line}
                 </span>
               </div>
             )}

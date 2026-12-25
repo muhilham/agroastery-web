@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { cache } from "react";
-import { getProductBySlug, getAggregateSoldCount } from "@/lib/supabase/queries/products";
+import { getProductBySlug, getAggregateSoldCount, getProductRoastInfo } from "@/lib/supabase/queries/products";
 import { getMinPrice, getProductImageUrl } from "@/lib/supabase/queries/productUtils";
 import type { SupabaseProduct } from "@/types/product";
 import SupabaseProductDetail from "@/components/section/product-detail/SupabaseProductDetail";
@@ -174,6 +174,10 @@ export default async function Page({ params, searchParams }: PageProps) {
   // products.total_sold_count (web + recent marketplace deltas).
   const aggregateSoldCount = await getAggregateSoldCount(product.id);
 
+  // Issue #220: roast-freshness row from the anon RPC (agr-ops migration 108).
+  // null on any failure - the freshness card simply does not render.
+  const roastInfo = await getProductRoastInfo(product.id);
+
   const siteUrl = process.env.NEXT_PUBLIC_SITE_URL ?? "https://agroastery.com";
   const jsonLd = productJsonLd(product, siteUrl);
   const jsonStr = escapeJsonLd(JSON.stringify(jsonLd));
@@ -224,6 +228,7 @@ export default async function Page({ params, searchParams }: PageProps) {
         product={product}
         initialSelection={resolveInitialSelection(product, variant)}
         aggregateSoldCount={aggregateSoldCount}
+        roastInfo={roastInfo}
         faqs={faqs}
         // Issue #258: the banner promise is derived server-side from the SAME
         // predicates checkout enforces (dispatchNowEligible + cutoff env) —
