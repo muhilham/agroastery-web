@@ -55,14 +55,18 @@
 }
 
 .main {
-  background-color: var(--primary);
+  background-color: hsl(var(--primary));
 }
 
 @layer base {
   :root {
-    --primary: 46, 69%, 87%;
-    --secondary: 46, 26%, 73%;
-    --background: 0, 0%, 10%;
+    /* Space-separated HSL: Tailwind v3 opacity modifiers (bg-primary/10,
+       text-primary/90, ...) compile to hsl(var(--primary) / 0.1), which is
+       INVALID CSS when the var is comma-separated — the declaration is
+       dropped and the property falls back to black/transparent. */
+    --primary: 46 69% 87%;
+    --secondary: 46 26% 73%;
+    --background: 0 0% 10%;
   }
 }
 
