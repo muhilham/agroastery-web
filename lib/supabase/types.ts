@@ -1094,6 +1094,19 @@ export type Database = {
         Args: { p_quantity: number; p_variant_id: string }
         Returns: undefined
       }
+      // Issue #220: anon RPC face shipped by agr-ops migration 108 (agroastery-web#220
+      // amendment). Typed locally so the web PDP call is strict; the schema itself
+      // stays owned by agr-ops (supabase/migrations/README.md).
+      product_roast_info: {
+        Args: { p_product_id: string }
+        Returns: {
+          kind: string
+          roast_day: string | null
+          age_days: number | null
+          bean_count: number
+          missing: string[] | null
+        }[]
+      }
       generate_order_number: { Args: never; Returns: string }
       postgres_fdw_disconnect: { Args: { "": string }; Returns: boolean }
       postgres_fdw_disconnect_all: { Args: never; Returns: boolean }

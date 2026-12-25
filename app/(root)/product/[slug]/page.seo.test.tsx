@@ -58,6 +58,7 @@ const mockProduct = {
 vi.mock("@/lib/supabase/queries/products", () => ({
   getProductBySlug: vi.fn(async () => mockProduct),
   getAggregateSoldCount: vi.fn(async () => null),
+  getProductRoastInfo: vi.fn(async () => null),
 }));
 vi.mock("@/lib/hooks/useCart", () => ({ useCart: () => ({ addToCart: vi.fn() }) }));
 vi.mock("next/navigation", async (importOriginal) => ({
@@ -66,7 +67,7 @@ vi.mock("next/navigation", async (importOriginal) => ({
   usePathname: () => "/product/x",
 }));
 
-import { getProductBySlug } from "@/lib/supabase/queries/products";
+import { getProductBySlug, getProductRoastInfo } from "@/lib/supabase/queries/products";
 import ProductPage, { generateMetadata } from "@/app/(root)/product/[slug]/page";
 
 async function renderPage(slug: string = mockProduct.slug): Promise<string> {
@@ -250,6 +251,43 @@ describe("product PDP — same_day banner promise RSC wiring (issue #258 P-B)", 
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("PDP roast-freshness wiring (issue #220)", () => {
+  it("renders the freshness card when the RPC returns a complete row", async () => {
+    vi.mocked(getProductRoastInfo).mockResolvedValue({
+      kind: "complete",
+      roast_day: "2026-12-10",
+      age_days: 15,
+      bean_count: 1,
+      missing: null,
+    } as never);
+    const html = await renderPage("roast-wired");
+    expect(html).toContain("Di-roast 10 Desember 2026");
+    expect(html).toContain("Hari ke-15 sejak roast");
+    expect(html).toContain("Cek roast age");
+    expect(html).toContain(encodeURIComponent("KOPI SUSU BLEND 50/50 AGROASTERY"));
+  });
+
+  it("renders NO freshness card when the RPC returns null (failed fetch / non-coffee)", async () => {
+    vi.mocked(getProductRoastInfo).mockResolvedValue(null as never);
+    const html = await renderPage("roast-null");
+    expect(html).not.toContain("roast-freshness");
+    expect(html).not.toContain("Cek roast age");
+  });
+
+  it("renders the pending line for an incomplete row, never a date", async () => {
+    vi.mocked(getProductRoastInfo).mockResolvedValue({
+      kind: "incomplete",
+      roast_day: null,
+      age_days: null,
+      bean_count: 2,
+      missing: ["Espresso - Gayo"],
+    } as never);
+    const html = await renderPage("roast-incomplete");
+    expect(html).toContain("Batch sedang disiapkan - tanggal roast menyusul");
+    expect(html).not.toContain("Hari ke-");
   });
 });
 

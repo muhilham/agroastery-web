@@ -38,6 +38,7 @@ const mockProduct = {
 vi.mock("@/lib/supabase/queries/products", () => ({
   getProductBySlug: vi.fn(async () => mockProduct),
   getAggregateSoldCount: vi.fn(async () => null),
+  getProductRoastInfo: vi.fn(async () => null),
 }));
 // client-only bits the detail component pulls in
 vi.mock("@/lib/hooks/useCart", () => ({ useCart: () => ({ addToCart: vi.fn() }) }));

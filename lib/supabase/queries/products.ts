@@ -57,6 +57,59 @@ export async function getAggregateSoldCount(productId: string): Promise<number |
   }
 }
 
+export type ProductRoastInfo = {
+  kind: "none" | "incomplete" | "complete";
+  roast_day: string | null;
+  age_days: number | null;
+  bean_count: number;
+  missing: string[] | null;
+};
+
+/**
+ * Issue #220: the web-facing roast-freshness row, from the anon RPC
+ * `product_roast_info` (agr-ops migration 108). One row: `none` = zero
+ * product_beans links (non-coffee, PDP renders nothing); `complete` = every
+ * linked bean has in-bin roasted stock, product day = NEWEST bean day, with
+ * age_days computed WIB-pinned in SQL; `incomplete` names the beans that
+ * currently have no dated in-bin stock, no date.
+ *
+ * Returns `null` on any failure (RPC missing pre-migration, DB down, shape
+ * drift) — the PDP must never fail just because the freshness layer lags.
+ * The row is shape-validated defensively: this crosses a fleet boundary.
+ */
+export async function getProductRoastInfo(productId: string): Promise<ProductRoastInfo | null> {
+  try {
+    const supabase = createSupabaseAdminClient();
+    const { data, error } = await supabase.rpc("product_roast_info", {
+      p_product_id: productId,
+    });
+
+    if (error || !data || data.length === 0) return null;
+
+    const row = data[0] as Partial<ProductRoastInfo> | null;
+    if (
+      !row ||
+      (row.kind !== "none" && row.kind !== "incomplete" && row.kind !== "complete") ||
+      typeof row.bean_count !== "number" ||
+      (row.roast_day != null && !/^\d{4}-\d{2}-\d{2}$/.test(row.roast_day)) ||
+      (row.age_days != null && typeof row.age_days !== "number")
+    ) {
+      return null;
+    }
+
+    return {
+      kind: row.kind,
+      roast_day: row.roast_day ?? null,
+      age_days: row.age_days ?? null,
+      bean_count: row.bean_count,
+      missing: Array.isArray(row.missing) ? row.missing : null,
+    };
+  } catch {
+    // RPC missing, DB down, network failure — PDP must stay up
+    return null;
+  }
+}
+
 function enrichProductWithDiscounts(
   product: SupabaseProduct,
   productDiscounts: ProductDiscount[],
