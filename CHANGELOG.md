@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.43.0](https://github.com/muhilham/agroastery-web/compare/v0.42.1...v0.43.0) (2026-12-25)
+
+
+### Features
+
+* **product:** PDP roast-freshness card from product_roast_info RPC (closes [#220](https://github.com/muhilham/agroastery-web/issues/220)) ([#267](https://github.com/muhilham/agroastery-web/issues/267)) ([61de411](https://github.com/muhilham/agroastery-web/commit/61de411241e04a1cdb275eaf0628b7127c2f50f2))
+
 ## [0.42.1](https://github.com/muhilham/agroastery-web/compare/v0.42.0...v0.42.1) (2026-12-24)
 
 
