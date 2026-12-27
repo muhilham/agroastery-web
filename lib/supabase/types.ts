@@ -922,6 +922,8 @@ export type Database = {
       products: {
         Row: {
           base_price: number
+          // pending regen after agr-ops migration 109 (epic agr-ops#708)
+          brew_intents: string[] | null
           category_ids: string[] | null
           created_at: string
           shipping_subsidy: number | null
@@ -962,6 +964,8 @@ export type Database = {
         }
         Update: {
           base_price?: number
+          // pending regen after agr-ops migration 109 (epic agr-ops#708)
+          brew_intents?: string[] | null
           category_ids?: string[] | null
           created_at?: string
           shipping_subsidy?: number | null

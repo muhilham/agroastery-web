@@ -210,6 +210,45 @@ export function isZoneRestrictedProduct(product: {
 }
 
 /**
+ * Brew-intent dose copy (web #269, epic agr-ops#708 step 2). The espresso
+ * string is the parity-law constant: NULL-tagged and espresso-tagged products
+ * must keep rendering it BYTE-IDENTICAL (decision #3) — never edit it here
+ * without updating the pinned assertions in productFaq.test.ts.
+ */
+const ESPRESSO_DOSE_ANSWER =
+  "Untuk espresso, satu shot memakai 18 g biji kopi; untuk es kopi susu satu sajian sekitar 18-20 g. Satu kilogram beans menghasilkan ±50-55 sajian espresso.";
+
+/** A2 (agr-ops#708 amendment): the ratio sentence is owner-pinned and
+ *  product-independent; the pack lines below it are DERIVED per product —
+ *  a hardcoded pack claim would fabricate sizes the SKU does not sell
+ *  (finca is 75 g only; 8 of 9 filter SKUs sell no 1 kg). */
+const FILTER_RATIO_SENTENCE =
+  "Untuk seduh manual, rasio yang kami ajarkan adalah 1:16 — ±15 g kopi untuk 240 ml air.";
+
+/** A2 worked examples: 75 g → "≈ 5", 150 g → "≈ 10", 15 g → "= 1" (exact,
+ *  and the owner's ±15 g tolerance covers any smaller sample pack), 1 kg →
+ *  owner-pinned conservative "≈ 65" (not the arithmetic 66). */
+export function filterServingLine(grams: number): string {
+  const label = grams >= 1000 ? `${grams / 1000} kg` : `${grams} g`;
+  if (grams <= 15) return `pack ${label} = 1 sajian`;
+  if (grams === 1000) return `pack ${label} ≈ 65 sajian`;
+  return `pack ${label} ≈ ${Math.floor(grams / 15)} sajian`;
+}
+
+/** Filter dose answer: pinned ratio sentence + at most the 2 smallest
+ *  purchasable packs (ascending) so the FAQ stays short and quotable.
+ *  Nothing purchasable → ratio sentence alone (no fabricated claims). */
+export function filterDoseAnswer(packs: Map<number, number>): string {
+  const lines = [...packs.keys()]
+    .sort((a, b) => a - b)
+    .slice(0, 2)
+    .map(filterServingLine);
+  return lines.length
+    ? `${FILTER_RATIO_SENTENCE} ${lines.join(" · ")}`
+    : FILTER_RATIO_SENTENCE;
+}
+
+/**
  * The single source of truth for the PDP FAQ block (visible DOM + JSON-LD).
  * Intent questions ("kopi apa yang cocok untuk es kopi susu ekonomis?") come
  * first — they are what users type and what AI engines quote — followed by
@@ -223,6 +262,9 @@ export function productFaqs(
     description?: string | null;
     unit?: string | null;
     delivery_window?: string | null;
+    /** agr-ops migration 109 (epic agr-ops#708): 'filter' | 'espresso' tags;
+     *  drives the dose-block branch below. Unknown values are ignored. */
+    brew_intents?: string[] | null;
     product_options?: { name: string; product_option_values?: { id: string; value: string }[] }[] | null;
     product_variants?: {
       price: number;
@@ -334,11 +376,29 @@ export function productFaqs(
   // Gram-per-porsi is a claim ONLY true for roasted beans — the live catalog
   // (sitemap 2026-10-29) also sells merch, Waterworks additives, and liquid
   // espresso; answering "18 g per shot" for a tumbler would be fabricated.
+  // #269 (epic agr-ops#708 step 2): inside the beanTruth gate, brew_intents
+  // picks the persona. NULL/unclassified or espresso → today's espresso block
+  // byte-identical (parity law). filter → REPLACES it with the seduh-manual
+  // block. both → two blocks; A3 pins distinct titles so a product never
+  // serializes two FAQPage mainEntity entries with the same `name`.
   if (beanTruth) {
-    faqs.push({
-      question: `Berapa gram per porsi ${product.name}?`,
-      answer: "Untuk espresso, satu shot memakai 18 g biji kopi; untuk es kopi susu satu sajian sekitar 18-20 g. Satu kilogram beans menghasilkan ±50-55 sajian espresso.",
-    });
+    const intents = new Set(
+      (product.brew_intents ?? []).map((tag) => String(tag).toLowerCase())
+    );
+    const hasFilter = intents.has("filter");
+    const hasEspresso = intents.has("espresso");
+    if (hasFilter) {
+      faqs.push({
+        question: `Berapa takaran ${product.name} untuk seduh manual?`,
+        answer: filterDoseAnswer(packs),
+      });
+    }
+    if (!hasFilter || hasEspresso) {
+      faqs.push({
+        question: `Berapa gram per porsi ${product.name}?`,
+        answer: ESPRESSO_DOSE_ANSWER,
+      });
+    }
   }
 
   // F-B (#259): the type gate leaves an RTD page with exactly ONE FAQ, which

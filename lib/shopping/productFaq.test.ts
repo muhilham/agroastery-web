@@ -581,3 +581,181 @@ describe("productFaqs — RTD default FAQs keep FAQPage eligible (issue #258 F-B
     expect(ship!.answer).toContain("seluruh Indonesia");
   });
 });
+
+// ===========================================================================
+// Issue #269 (epic agr-ops#708 step 2): brew_intents dose branching.
+// PARITY LAW (decision #3): NULL/unclassified and espresso-tagged products
+// must render today's dose block BYTE-IDENTICAL. The expected literals below
+// are duplicated from production copy ON PURPOSE — editing the builder
+// strings without the spec amending the epic breaks these pins.
+// ===========================================================================
+describe("productFaqs — brew-intent dose branching (issue #269)", () => {
+  const ESPRESSO_DOSE_ANSWER =
+    "Untuk espresso, satu shot memakai 18 g biji kopi; untuk es kopi susu satu sajian sekitar 18-20 g. Satu kilogram beans menghasilkan ±50-55 sajian espresso.";
+  const RATIO =
+    "Untuk seduh manual, rasio yang kami ajarkan adalah 1:16 — ±15 g kopi untuk 240 ml air.";
+  const NAME = "Biji Kopi Ethiopia Oromia Roasted For Filter";
+  const espressoTitle = `Berapa gram per porsi ${NAME}?`;
+  const filterTitle = `Berapa takaran ${NAME} untuk seduh manual?`;
+
+  // Live fleet census (A2, prod Supabase 27 Des): bangli [150 g] ·
+  // finca [75 g] · oromia/kamojang/kala-wih-ilang + 3 seduh-manual
+  // [150 g, 15 g] · gayo-wine [100, 200, 500, 1000 g].
+  const S75 = { id: "f75", value: "75gram" }; // live size values parse via parseSizeGrams
+  const S150 = { id: "f150", value: "150gram" };
+  const S15 = { id: "f15", value: "15gram" };
+  const S100 = { id: "f100", value: "100gram" };
+  const S200 = { id: "f200", value: "200gram" };
+  const S500 = { id: "f500", value: "500gram" };
+  const S1KG = { id: "fkg", value: "1Kg" };
+
+  function filterFixture(
+    sizes: { id: string; value: string }[],
+    brew?: string[] | null,
+    stock = 10
+  ) {
+    return {
+      name: NAME,
+      description: "<p>Single origin arabica roasted for filter brewing.</p>",
+      brew_intents: brew,
+      product_options: [
+        { id: "o-fs", name: "Size", product_option_values: sizes },
+        VAR_OPT,
+      ],
+      product_variants: sizes.map((s) => variant(s.id, "v-beans", 90000, stock)),
+    };
+  }
+
+  const doseFaqs = (faqs: { question: string; answer: string }[]) =>
+    faqs.filter((f) => /^Berapa (gram per porsi|takaran) /.test(f.question));
+
+  // --- parity law: NULL/unclassified/either-tag renders today's strings -----
+  it("untagged product renders today's dose Q+A byte-identical", () => {
+    const faqs = productFaqs(filterFixture([S150]));
+    const dose = doseFaqs(faqs);
+    expect(dose).toEqual([{ question: espressoTitle, answer: ESPRESSO_DOSE_ANSWER }]);
+  });
+
+  it("null, [] and unknown tags are all parity-equal to untagged", () => {
+    const base = productFaqs(filterFixture([S150]));
+    for (const brew of [null, [], ["kopi_susu"], ["v60"]]) {
+      expect(productFaqs(filterFixture([S150], brew)), JSON.stringify(brew)).toEqual(base);
+    }
+  });
+
+  it("espresso-only equals today exactly (title + answer + position)", () => {
+    const tagged = productFaqs(filterFixture([S150], ["espresso"]));
+    expect(tagged).toEqual(productFaqs(filterFixture([S150])));
+    const dose = doseFaqs(tagged);
+    expect(dose).toEqual([{ question: espressoTitle, answer: ESPRESSO_DOSE_ANSWER }]);
+  });
+
+  // --- filter-only: REPLACES the espresso block ------------------------------
+  it("filter-only renders the seduh-manual title and NO espresso block", () => {
+    const faqs = productFaqs(filterFixture([S150], ["filter"]));
+    const qs = faqs.map((f) => f.question);
+    expect(qs).toContain(filterTitle);
+    expect(qs).not.toContain(espressoTitle);
+    expect(JSON.stringify(faqs)).not.toContain("Untuk espresso, satu shot");
+    expect(doseFaqs(faqs)).toEqual([
+      { question: filterTitle, answer: `${RATIO} pack 150 g ≈ 10 sajian` },
+    ]);
+  });
+
+  it("filter answer is DERIVED from purchasable packs, ascending, capped at 2", () => {
+    // 15 g sample pins "= 1 sajian" (exact, not ≈); 150 sorts first (ascending).
+    expect(doseFaqs(productFaqs(filterFixture([S150, S15], ["filter"])))[0].answer).toBe(
+      `${RATIO} pack 15 g = 1 sajian · pack 150 g ≈ 10 sajian`
+    );
+    // gayo-wine-like four-pack SKU: only the two SMALLEST may be named.
+    const four = doseFaqs(productFaqs(filterFixture([S1KG, S500, S200, S100], ["filter"])))[0];
+    expect(four.answer).toBe(`${RATIO} pack 100 g ≈ 6 sajian · pack 200 g ≈ 13 sajian`);
+  });
+
+  it("1 kg pack renders the owner-pinned conservative ≈ 65 (not 66)", () => {
+    const answer = doseFaqs(productFaqs(filterFixture([S1KG], ["filter"])))[0].answer;
+    expect(answer).toContain("pack 1 kg ≈ 65 sajian");
+    expect(answer).not.toContain("66");
+  });
+
+  it("75 g-only SKU (live finca) fabricates no 150 g or 1 kg claim", () => {
+    const answer = doseFaqs(productFaqs(filterFixture([S75], ["filter"])))[0].answer;
+    expect(answer).toBe(`${RATIO} pack 75 g ≈ 5 sajian`);
+    expect(answer).not.toContain("150");
+    expect(answer).not.toContain("kg");
+  });
+
+  it("filter-only with zero purchasable sizes: ratio sentence alone", () => {
+    const faqs = productFaqs(filterFixture([S150], ["filter"], 0));
+    expect(doseFaqs(faqs)).toEqual([{ question: filterTitle, answer: RATIO }]);
+  });
+
+  // --- both tags: two blocks, distinct titles (A3) ---------------------------
+  it("both tags renders TWO dose blocks with distinct titles, filter first", () => {
+    const faqs = productFaqs(filterFixture([S150, S15], ["filter", "espresso"]));
+    const dose = doseFaqs(faqs);
+    expect(dose.length).toBe(2);
+    expect(dose[0]).toEqual({
+      question: filterTitle,
+      answer: `${RATIO} pack 15 g = 1 sajian · pack 150 g ≈ 10 sajian`,
+    });
+    expect(dose[1]).toEqual({ question: espressoTitle, answer: ESPRESSO_DOSE_ANSWER });
+  });
+
+  it("tags are case-insensitive ('FILTER' behaves like 'filter')", () => {
+    const qs = productFaqs(filterFixture([S150], ["FILTER"])).map((f) => f.question);
+    expect(qs).toContain(filterTitle);
+    expect(qs).not.toContain(espressoTitle);
+  });
+
+  it("no fixture ever serializes duplicate FAQ titles (FAQPage mainEntity guard)", () => {
+    const fixtures = [
+      filterFixture([S150]),
+      filterFixture([S150], []),
+      filterFixture([S150], ["espresso"]),
+      filterFixture([S150], ["filter"]),
+      filterFixture([S150, S15], ["filter", "espresso"]),
+      filterFixture([S150], ["filter"], 0),
+      live5050,
+    ];
+    for (const f of fixtures) {
+      const qs = productFaqs(f).map((x) => x.question);
+      expect(new Set(qs).size, f.name).toBe(qs.length);
+    }
+  });
+
+  // --- the beanTruth gate stays the outer law --------------------------------
+  it("filter tag never leaks dose claims onto merch or liquid PDPs", () => {
+    const merch = {
+      name: "AGR OVERSIZE OFFICIAL MERCH",
+      description: "<p>Kaos oversized cotton combed 24s.</p>",
+      brew_intents: ["filter"],
+      product_options: null,
+      product_variants: [
+        { id: "m1", price: 150000, stock_quantity: 10, is_active: true, product_variant_option_values: null },
+      ],
+    };
+    const merchQs = productFaqs(merch).map((f) => f.question);
+    expect(merchQs.some((q) => /takaran|gram per porsi/.test(q))).toBe(false);
+
+    const liquid = {
+      name: "ESPRESSO PEKAT ARABICA ROBUSTA",
+      description: "<p>Espresso pekat dari biji arabica dan robusta pilihan, siap minum.</p>",
+      unit: "ml",
+      brew_intents: ["filter"],
+      product_options: null,
+      product_variants: [
+        { id: "lq1", price: 95000, stock_quantity: 10, is_active: true, product_variant_option_values: null },
+      ],
+    };
+    const liquidQs = productFaqs(liquid).map((f) => f.question);
+    expect(liquidQs.some((q) => /takaran|gram per porsi/.test(q))).toBe(false);
+  });
+
+  it("filter tag does not disturb the other bean FAQs (resting + shipping stay)", () => {
+    const qs = productFaqs(filterFixture([S150], ["filter"])).map((f) => f.question);
+    expect(qs).toContain(`Berapa lama resting period ${NAME}?`);
+    expect(qs).toContain(`Apakah ${NAME} dikirim ke luar kota?`);
+    expect(qs).toContain(`Apakah ${NAME} bisa digiling sesuai metode seduh?`);
+  });
+});
