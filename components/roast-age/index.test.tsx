@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { RestingPeriod } from "./index";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -440,6 +440,71 @@ describe("RestingPeriod QR save", () => {
       HTMLCanvasElement.prototype.getContext = origGetContext;
       vi.unstubAllGlobals();
     }
+  });
+
+  it("uses singular 'day' on the Rest target card at one day", () => {
+    // Round-3 MINOR-F1: same plural class as the hero, on the card label.
+    mockParams.value = { roast: "2026-08-04", days: "1" };
+    render(<RestingPeriod />);
+    expect(screen.getByText(/Rest target — 1 day/)).toBeInTheDocument();
+    expect(screen.queryByText(/Rest target — 1 days/)).not.toBeInTheDocument();
+  });
+
+  it("keeps the typed roast date in the field even before the URL commits", () => {
+    // Round-3 sabotage pin (M-R3c): the date input is controlled by state.
+    mockParams.value = { roast: "2026-08-04" };
+    render(<RestingPeriod />);
+    fireEvent.change(screen.getByLabelText(/roast date/i), {
+      target: { value: "2026-08-11" },
+    });
+    expect(
+      (screen.getByLabelText(/roast date/i) as HTMLInputElement).value,
+    ).toBe("2026-08-11");
+  });
+
+  it("normalizes whitespace in the coffee param on navigation", () => {
+    // Round-3 MINOR-F3: sync mirrors parseCoffeeName, not the raw param.
+    mockParams.value = { roast: "2026-08-04", coffee: "  Toraja  " };
+    const { rerender } = render(<RestingPeriod />);
+    mockParams.value = { roast: "2026-08-04", coffee: "  Gayo Wine  " };
+    rerender(<RestingPeriod />);
+    expect(
+      (screen.getByLabelText(/coffee name/i) as HTMLInputElement).value,
+    ).toBe("Gayo Wine");
+  });
+
+  it("caps coffee names at 60 characters in the URL param", async () => {
+    // Round-3 sabotage pin (M-B1): parseCoffeeName cap feeds buildQuery.
+    mockParams.value = { roast: "2026-08-04" };
+    render(<RestingPeriod />);
+    fireEvent.change(screen.getByLabelText(/coffee name/i), {
+      target: { value: "A".repeat(70) },
+    });
+    await flushUrlSync();
+    expect(mockReplace).toHaveBeenLastCalledWith(
+      `/roast-age/?roast=2026-08-04&coffee=${"A".repeat(60)}`,
+      { scroll: false },
+    );
+  });
+
+  it("binds the QRCode svg payload to shareHref (source pin)", () => {
+    // Round-3 sabotage pin (M-C4): react-qr-code renders only paths, so the
+    // svg value prop cannot be asserted through the DOM — pin the source.
+    const src = readFileSync(
+      resolve(process.cwd(), "components/roast-age/index.tsx"),
+      "utf8",
+    );
+    expect(src).toMatch(/<QRCode\s+value=\{shareHref\}/);
+  });
+
+  it("reserves close-box space and wraps long titles (round-3 F2 pins)", async () => {
+    mockParams.value = { roast: "2026-08-04", coffee: "X".repeat(57) };
+    render(<RestingPeriod />);
+    fireEvent.click(screen.getByRole("button", { name: /save qr/i }));
+    const heading = await screen.findByRole("heading", { name: /QR Code/i });
+    expect(heading.className).toContain("break-words");
+    expect(heading.parentElement?.className).toContain("pr-10");
+    expect(heading.parentElement?.className).toContain("min-w-0");
   });
 
   it("keeps a freshly picked roast date when another field is edited inside the debounce window", async () => {

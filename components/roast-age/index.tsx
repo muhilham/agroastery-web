@@ -87,7 +87,9 @@ export function RestingPeriod() {
   const [prevRawCoffee, setPrevRawCoffee] = useState(rawCoffee);
   if (prevRawCoffee !== rawCoffee) {
     setPrevRawCoffee(rawCoffee);
-    setCoffeeInput(rawCoffee ?? "");
+    // Round-3 MINOR-F3: mirror the initial derivation (trim + 60 cap) so a
+    // crafted ?coffee=%20… never shows raw while every artifact normalizes.
+    setCoffeeInput(parseCoffeeName(rawCoffee) ?? "");
   }
   const [prevRawDays, setPrevRawDays] = useState(rawDays);
   if (prevRawDays !== rawDays) {
@@ -349,7 +351,9 @@ export function RestingPeriod() {
           <section className="grid gap-3 sm:grid-cols-2">
             {restDays !== null && (
               <div className="flex flex-wrap items-center justify-between gap-x-2 rounded-xl border border-amber-200/35 bg-amber-100/10 p-4 sm:col-span-2">
-                <p className="text-sm text-stone-200">Rest target — {restDays} days</p>
+                <p className="text-sm text-stone-200">
+                  Rest target — {restDays} day{restDays === 1 ? "" : "s"}
+                </p>
                 <span
                   className={`rounded-full px-3 py-1 text-xs font-semibold ${statusClass(
                     milestoneStatus(addDays(roast, restDays), today)

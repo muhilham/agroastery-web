@@ -60,8 +60,10 @@ const DialogHeader = ({
   <div
     className={cn(
       // pr-10 (round-2 MINOR-4): reserve space for the 32px close button so
-      // wrapped titles never run under it.
-      "flex flex-col space-y-1.5 pr-10 text-center sm:text-left",
+      // wrapped titles never run under it. min-w-0 (round-3 F2): DialogContent
+      // is a grid; without it an unbreakable token sizes the title to its
+      // intrinsic width and break-words can never kick in.
+      "flex min-w-0 flex-col space-y-1.5 pr-10 text-center sm:text-left",
       className,
     )}
     {...props}
@@ -90,7 +92,7 @@ const DialogTitle = React.forwardRef<
   <DialogPrimitive.Title
     ref={ref}
     className={cn(
-      "text-lg font-semibold leading-none tracking-tight text-primary",
+      "text-lg font-semibold leading-none tracking-tight text-primary break-words",
       className,
     )}
     {...props}
