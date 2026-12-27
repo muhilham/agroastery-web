@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { RestingPeriod } from "./index";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { RoastAgeHeader, RoastAgeSkeleton } from "./header";
 
 const { mockReplace, mockParams } = vi.hoisted(() => ({
@@ -146,7 +148,9 @@ describe("RestingPeriod", () => {
     render(<RestingPeriod />);
     fireEvent.click(screen.getByRole("button", { name: /copy link/i }));
     expect(await screen.findByText(/copied!/i)).toBeInTheDocument();
-    expect(writeText).toHaveBeenCalledWith(window.location.href);
+    expect(writeText).toHaveBeenCalledWith(
+      `${window.location.origin}/roast-age/?roast=2026-08-04`,
+    );
   });
 
   it("shows a readonly URL fallback when the clipboard API fails", async () => {
@@ -159,7 +163,9 @@ describe("RestingPeriod", () => {
     render(<RestingPeriod />);
     fireEvent.click(screen.getByRole("button", { name: /copy link/i }));
     const input = await screen.findByLabelText(/copy manually/i);
-    expect(input).toHaveValue(window.location.href);
+    expect(input).toHaveValue(
+      `${window.location.origin}/roast-age/?roast=2026-08-04`,
+    );
   });
 
   it("shows coffee name under the header when param present", () => {
@@ -213,16 +219,33 @@ describe("RestingPeriod", () => {
     );
   });
 
-  it("keeps a below-minimum rest-days value locally without wiping the field", async () => {
+  it("floors below-minimum rest days to 1 (value stays URL-consistent, never wiped)", async () => {
+    // Issue #271 review (MAJOR-2): a real router would drop days=0 from the
+    // URL and the sync effect would then wipe the field. Normalizing on input
+    // means field and URL can never disagree.
     mockParams.value = { roast: "2026-08-04" };
     render(<RestingPeriod />);
     const input = screen.getByLabelText(/rest days/i) as HTMLInputElement;
     fireEvent.change(input, { target: { value: "0" } });
-    expect(input.value).toBe("0"); // not swallowed by the URL-sync round trip
-    await new Promise((r) => setTimeout(r, 350));
-    expect(mockReplace).toHaveBeenCalledWith("/roast-age/?roast=2026-08-04", {
-      scroll: false,
-    }); // but 0 never reaches the URL
+    expect(input.value).toBe("1");
+    await flushUrlSync();
+    expect(mockReplace).toHaveBeenLastCalledWith(
+      "/roast-age/?roast=2026-08-04&days=1",
+      { scroll: false },
+    );
+  });
+
+  it("takes the integer part of decimal rest days", async () => {
+    mockParams.value = { roast: "2026-08-04" };
+    render(<RestingPeriod />);
+    const input = screen.getByLabelText(/rest days/i) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "12.5" } });
+    expect(input.value).toBe("12");
+    await flushUrlSync();
+    expect(mockReplace).toHaveBeenLastCalledWith(
+      "/roast-age/?roast=2026-08-04&days=12",
+      { scroll: false },
+    );
   });
 
   it("updates coffee param in URL when name input changes", async () => {
@@ -341,7 +364,10 @@ describe("RestingPeriod QR save", () => {
     fireEvent.click(screen.getByRole("button", { name: /save qr/i }));
     expect(await screen.findByText(/QR Code — Toraja/i)).toBeInTheDocument();
     expect(document.querySelector("svg")).toBeInTheDocument();
-    expect(screen.getByText(/roast=2026-08-04/)).toBeInTheDocument();
+    expect(screen.getByText(/roast=2026-08-04&coffee=Toraja/)).toBeInTheDocument();
+    // Issue #271 review (MAJOR-3): text-muted-foreground was a dead class —
+    // description rendered black on the #1A1A1A dialog.
+    expect(screen.getByText(/scan to open/i)).toHaveClass("text-stone-400");
   });
 
   it("dialog title is 'QR Code' when no coffee name", async () => {
@@ -358,6 +384,62 @@ describe("RestingPeriod QR save", () => {
     const close = await screen.findByRole("button", { name: "Close" });
     // h-8/w-8 = 32px box; class assertion is the proxy jsdom allows.
     expect(close).toHaveClass("h-8", "w-8");
+  });
+
+  it("copies the state-derived URL while the debounced replace is still pending", async () => {
+    // Issue #271 review (MAJOR-1): location.href lags input by
+    // debounce+commit (measured 320ms live; under the mocked router it never
+    // updates at all). Copy must reflect what the user sees NOW.
+    mockParams.value = { roast: "2026-08-04" };
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    render(<RestingPeriod />);
+    fireEvent.change(screen.getByLabelText(/coffee name/i), {
+      target: { value: "Gayo Wine Natural" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /copy link/i }));
+    expect(writeText).toHaveBeenCalledWith(
+      `${window.location.origin}/roast-age/?roast=2026-08-04&coffee=Gayo+Wine+Natural`,
+    );
+  });
+
+  it("cancels a pending URL sync on unmount", async () => {
+    mockParams.value = { roast: "2026-08-04" };
+    const { unmount } = render(<RestingPeriod />);
+    fireEvent.change(screen.getByLabelText(/coffee name/i), {
+      target: { value: "Gayo" },
+    });
+    unmount();
+    await new Promise((r) => setTimeout(r, 400));
+    expect(mockReplace).not.toHaveBeenCalled();
+  });
+
+  it("shows a status message when the 2d context is unavailable", async () => {
+    class LoadImage {
+      onload: (() => void) | null = null;
+      src = "";
+      constructor() {
+        setTimeout(() => this.onload?.(), 0);
+      }
+    }
+    vi.stubGlobal("Image", LoadImage);
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = (() =>
+      null) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+    try {
+      mockParams.value = { roast: "2026-08-04" };
+      render(<RestingPeriod />);
+      fireEvent.click(screen.getByRole("button", { name: /save qr/i }));
+      const dialog = await screen.findByRole("dialog");
+      fireEvent.click(within(dialog).getByText(/download png/i));
+      expect(await screen.findByRole("status")).toHaveTextContent(/screenshot/i);
+    } finally {
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+      vi.unstubAllGlobals();
+    }
   });
 
   it("downloads PNG on Download button click", async () => {
@@ -453,5 +535,20 @@ describe("RoastAgeHeader / skeleton (server shell, issue #271)", () => {
     const { container } = render(<RoastAgeSkeleton />);
     expect(container.textContent).toBe("");
     expect(container.firstChild).toHaveAttribute("aria-hidden", "true");
+  });
+});
+
+describe("roast-age page wiring (issue #271 review)", () => {
+  // page.tsx pulls in Navigation/auth context, so instead of rendering it we
+  // pin the structural contract: header + skeleton live OUTSIDE the client
+  // boundary, and the boundary fallback is the skeleton, not null.
+  const pageSrc = readFileSync(
+    resolve(process.cwd(), "app/(root)/roast-age/page.tsx"),
+    "utf8",
+  );
+  it("ships the header and a non-null skeleton fallback in the server tree", () => {
+    expect(pageSrc).toContain("<RoastAgeHeader");
+    expect(pageSrc).toContain("fallback={<RoastAgeSkeleton");
+    expect(pageSrc).not.toContain("fallback={null}");
   });
 });

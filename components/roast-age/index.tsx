@@ -37,6 +37,29 @@ function statusClass(status: MilestoneStatus): string {
   return "border border-stone-400/20 bg-stone-300/10 text-stone-300";
 }
 
+/**
+ * Issue #271 review: whatever the days field can HOLD must also survive the
+ * URL round-trip unchanged — otherwise the render-time sync wipes the field.
+ * Single source of truth for parse+clamp: int part of the typed value,
+ * floored at 1, capped at 365; null = no value.
+ */
+function normalizeDays(raw: string): number | null {
+  const intPart = raw.split(/[.,eE]/)[0].replace(/[^\d]/g, "");
+  if (intPart === "") return null;
+  return Math.min(Math.max(Number.parseInt(intPart, 10) || 1, 1), 365);
+}
+
+/** The query used by BOTH the URL sync and every share artifact (copy/QR). */
+function buildQuery(roast: string, coffee: string, days: string): string {
+  const query = new URLSearchParams();
+  if (roast && isRoastDate(roast)) query.set("roast", roast);
+  const trimmedCoffee = coffee.trim();
+  if (trimmedCoffee) query.set("coffee", trimmedCoffee.slice(0, 60));
+  const n = normalizeDays(days);
+  if (n !== null) query.set("days", String(n));
+  return query.toString();
+}
+
 export function RestingPeriod() {
   const searchParams = useSearchParams();
   const router = useRouter();
@@ -59,7 +82,10 @@ export function RestingPeriod() {
   const [prevRawDays, setPrevRawDays] = useState(rawDays);
   if (prevRawDays !== rawDays) {
     setPrevRawDays(rawDays);
-    setDaysInput(rawDays ?? "");
+    // Mirror the initial-state derivation exactly: only values parseRestDays
+    // accepts (so field and Rest-target card can never disagree).
+    const n = parseRestDays(rawDays);
+    setDaysInput(n !== null ? String(n) : "");
   }
 
   const [copied, setCopied] = useState(false);
@@ -86,19 +112,14 @@ export function RestingPeriod() {
   }, []);
 
   function updateParams(next: { roast?: string; coffee?: string; days?: string }) {
-    const current = {
-      roast: roast ?? "",
-      coffee: coffeeInput,
-      days: daysInput,
-    };
-    const merged = { ...current, ...next };
-    const query = new URLSearchParams();
-    if (merged.roast && isRoastDate(merged.roast)) query.set("roast", merged.roast);
-    const trimmedCoffee = merged.coffee.trim();
-    if (trimmedCoffee) query.set("coffee", trimmedCoffee.slice(0, 60));
-    const n = /^\d+$/.test(merged.days) ? Number.parseInt(merged.days, 10) : NaN;
-    if (n >= 1 && n <= 365) query.set("days", String(n));
-    const qs = query.toString();
+    // Local state is canonical between edits and inside the debounce window;
+    // an explicit "" still overrides (clearing a field), since "" is not
+    // nullish. Same builder every share artifact uses.
+    const qs = buildQuery(
+      next.roast ?? (roast ?? ""),
+      next.coffee ?? coffeeInput,
+      next.days ?? daysInput,
+    );
     if (urlTimerRef.current) clearTimeout(urlTimerRef.current);
     urlTimerRef.current = setTimeout(() => {
       urlTimerRef.current = null;
@@ -106,9 +127,21 @@ export function RestingPeriod() {
     }, URL_SYNC_DEBOUNCE_MS);
   }
 
+  // Issue #271 review (MAJOR-1): window.location.href is stale for the whole
+  // debounce+commit window (~320ms measured) and the QR never self-heals
+  // inside the open dialog. Derive the share URL from state instead.
+  const shareHref =
+    typeof window !== "undefined"
+      ? (() => {
+          const qs = buildQuery(roast ?? "", coffeeInput, daysInput);
+          return `${window.location.origin}/roast-age/${qs ? `?${qs}` : ""}`;
+        })()
+      : "";
+  const coffeeName = coffeeInput.trim();
+
   async function handleCopy() {
     try {
-      await navigator.clipboard.writeText(window.location.href);
+      await navigator.clipboard.writeText(shareHref);
       setCopied(true);
       setClipboardFailed(false);
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
@@ -133,7 +166,10 @@ export function RestingPeriod() {
         canvas.width = 512;
         canvas.height = 512;
         const ctx = canvas.getContext("2d");
-        if (!ctx) return;
+        if (!ctx) {
+          setPngFailed(true);
+          return;
+        }
         ctx.fillStyle = "#ffffff";
         ctx.fillRect(0, 0, 512, 512);
         ctx.drawImage(img, 0, 0, 512, 512);
@@ -156,9 +192,9 @@ export function RestingPeriod() {
   }
 
   return (
-    <div className="mx-auto w-full max-w-2xl">
-      {coffeeParam && (
-        <p className="mb-4 text-base font-semibold text-amber-100">{coffeeParam}</p>
+    <>
+      {coffeeName && (
+        <p className="mb-4 text-base font-semibold text-amber-100">{coffeeName}</p>
       )}
       <section className="mb-8 flex flex-col gap-3">
         <div className="flex flex-col gap-3 sm:flex-row">
@@ -206,15 +242,14 @@ export function RestingPeriod() {
               placeholder="e.g. 10"
               value={daysInput}
               onChange={(e) => {
-                // Issue #271: values >365 were dropped from the URL and the
-                // sync effect then wiped the field to empty, silently. Clamp
-                // instead so the field always ends on a usable value.
-                const n = /^\d+$/.test(e.target.value)
-                  ? Math.min(Number.parseInt(e.target.value, 10), 365)
-                  : null;
-                const clamped = n !== null ? String(n) : e.target.value;
-                setDaysInput(clamped);
-                updateParams({ days: clamped });
+                // Issue #271 + review: normalize on the way in, so the field
+                // value and the URL param can never disagree. The old silent
+                // wipe happened whenever the URL guard dropped a value the
+                // sync effect then cleared from the field.
+                const n = normalizeDays(e.target.value);
+                const next = n !== null ? String(n) : "";
+                setDaysInput(next);
+                updateParams({ days: next });
               }}
               className="w-full rounded-xl border border-stone-500/40 bg-stone-950/60 p-3 text-foreground [color-scheme:dark] placeholder:text-stone-400 focus:border-amber-200 focus:outline-none"
             />
@@ -254,7 +289,7 @@ export function RestingPeriod() {
             id="copy-manually"
             type="text"
             readOnly
-            value={typeof window !== "undefined" ? window.location.href : ""}
+            value={shareHref}
             onFocus={(e) => e.target.select()}
             className="w-full rounded-xl border border-stone-500/40 bg-stone-950/60 p-3 text-sm text-foreground"
           />
@@ -337,7 +372,7 @@ export function RestingPeriod() {
         <DialogContent>
           <DialogHeader>
             <DialogTitle>
-              {coffeeParam ? `QR Code — ${coffeeParam}` : "QR Code"}
+              {coffeeName ? `QR Code — ${coffeeName}` : "QR Code"}
             </DialogTitle>
             <DialogDescription>
               Scan to open this roast-age page with all current details.
@@ -345,13 +380,10 @@ export function RestingPeriod() {
           </DialogHeader>
           <div className="flex flex-col items-center gap-4">
             <div className="rounded-lg bg-white p-4" ref={qrContainerRef}>
-              <QRCode
-                value={typeof window !== "undefined" ? window.location.href : ""}
-                size={256}
-              />
+              <QRCode value={shareHref} size={256} />
             </div>
             <p className="break-all text-center text-xs font-mono text-stone-300">
-              {typeof window !== "undefined" ? window.location.href : ""}
+              {shareHref}
             </p>
           </div>
           <DialogFooter>
@@ -370,6 +402,6 @@ export function RestingPeriod() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </div>
+    </>
   );
 }
