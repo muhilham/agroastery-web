@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { RestingPeriod } from "./index";
+import { RoastAgeHeader, RoastAgeSkeleton } from "./header";
 
 const { mockReplace, mockParams } = vi.hoisted(() => ({
   mockReplace: vi.fn(),
@@ -11,6 +12,12 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ replace: mockReplace }),
   useSearchParams: () => new URLSearchParams(mockParams.value),
 }));
+
+// Issue #271: URL sync is debounced (250ms). These tests use REAL timers for
+// setTimeout (fake timers here only pin Date), so waitFor() sees the trailing
+// navigation fire.
+const flushUrlSync = () =>
+  waitFor(() => expect(mockReplace).toHaveBeenCalled(), { timeout: 1000 });
 
 describe("RestingPeriod", () => {
   beforeEach(() => {
@@ -31,12 +38,9 @@ describe("RestingPeriod", () => {
     expect(screen.queryByText(/day 3/i)).not.toBeInTheDocument();
   });
 
-  it("uses stronger contrast classes for helper and empty-state text", () => {
+  it("uses stronger contrast class for helper and empty-state text", () => {
     render(<RestingPeriod />);
 
-    expect(screen.getByText(/track how long your coffee has been resting/i)).toHaveClass(
-      "text-stone-300"
-    );
     expect(screen.getByText(/enter your roast date above to see the resting milestones/i)).toHaveClass(
       "text-stone-200"
     );
@@ -59,6 +63,14 @@ describe("RestingPeriod", () => {
     mockParams.value = { roast: "2026-08-18" };
     render(<RestingPeriod />);
     expect(screen.getByText(/today is roast day/i)).toBeInTheDocument();
+  });
+
+  it("renders singular '1 day' on day one (issue #271)", () => {
+    mockParams.value = { roast: "2026-08-17" };
+    render(<RestingPeriod />);
+    expect(screen.getByText("1 day")).toBeInTheDocument();
+    expect(screen.queryByText("1 days")).not.toBeInTheDocument();
+    expect(screen.getByText(/today is day 1 since roast/i)).toBeInTheDocument();
   });
 
   it("shows not roasted yet for a future roast date", () => {
@@ -88,22 +100,40 @@ describe("RestingPeriod", () => {
     expect(day21).toHaveTextContent("In 7 days");
   });
 
-  it("updates the URL param when the date input changes", () => {
+  it("updates the URL param when the date input changes", async () => {
     render(<RestingPeriod />);
     fireEvent.change(screen.getByLabelText(/roast date/i), {
       target: { value: "2026-08-04" },
     });
+    await flushUrlSync();
     expect(mockReplace).toHaveBeenCalledWith(
       "/roast-age/?roast=2026-08-04",
       { scroll: false }
     );
   });
 
-  it("removes the param when the date input is cleared", () => {
+  it("removes the param when the date input is cleared", async () => {
     mockParams.value = { roast: "2026-08-04" };
     render(<RestingPeriod />);
     fireEvent.change(screen.getByLabelText(/roast date/i), { target: { value: "" } });
+    await flushUrlSync();
     expect(mockReplace).toHaveBeenCalledWith("/roast-age/", { scroll: false });
+  });
+
+  it("coalesces rapid keystrokes into a single navigation (issue #271)", async () => {
+    mockParams.value = { roast: "2026-08-04" };
+    render(<RestingPeriod />);
+    const input = screen.getByLabelText(/coffee name/i);
+    fireEvent.change(input, { target: { value: "G" } });
+    fireEvent.change(input, { target: { value: "Ga" } });
+    fireEvent.change(input, { target: { value: "Gay" } });
+    await flushUrlSync();
+    await new Promise((r) => setTimeout(r, 150));
+    expect(mockReplace).toHaveBeenCalledTimes(1);
+    expect(mockReplace).toHaveBeenCalledWith(
+      "/roast-age/?roast=2026-08-04&coffee=Gay",
+      { scroll: false }
+    );
   });
 
   it("copies the current URL and shows feedback", async () => {
@@ -170,55 +200,84 @@ describe("RestingPeriod", () => {
     expect(screen.queryByText(/rest target/i)).not.toBeInTheDocument();
   });
 
-  it("updates coffee param in URL when name input changes", () => {
+  it("clamps typed rest days above 365 instead of wiping the field (issue #271)", async () => {
+    mockParams.value = { roast: "2026-08-04" };
+    render(<RestingPeriod />);
+    const input = screen.getByLabelText(/rest days/i) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "400" } });
+    expect(input.value).toBe("365");
+    await flushUrlSync();
+    expect(mockReplace).toHaveBeenCalledWith(
+      "/roast-age/?roast=2026-08-04&days=365",
+      { scroll: false }
+    );
+  });
+
+  it("keeps a below-minimum rest-days value locally without wiping the field", async () => {
+    mockParams.value = { roast: "2026-08-04" };
+    render(<RestingPeriod />);
+    const input = screen.getByLabelText(/rest days/i) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "0" } });
+    expect(input.value).toBe("0"); // not swallowed by the URL-sync round trip
+    await new Promise((r) => setTimeout(r, 350));
+    expect(mockReplace).toHaveBeenCalledWith("/roast-age/?roast=2026-08-04", {
+      scroll: false,
+    }); // but 0 never reaches the URL
+  });
+
+  it("updates coffee param in URL when name input changes", async () => {
     mockParams.value = { roast: "2026-08-04" };
     render(<RestingPeriod />);
     fireEvent.change(screen.getByLabelText(/coffee name/i), {
       target: { value: "Gayo" },
     });
+    await flushUrlSync();
     expect(mockReplace).toHaveBeenCalledWith(
       "/roast-age/?roast=2026-08-04&coffee=Gayo",
       { scroll: false }
     );
   });
 
-  it("removes coffee param from URL when name input cleared", () => {
+  it("removes coffee param from URL when name input cleared", async () => {
     mockParams.value = { roast: "2026-08-04", coffee: "Gayo" };
     render(<RestingPeriod />);
     fireEvent.change(screen.getByLabelText(/coffee name/i), {
       target: { value: "" },
     });
+    await flushUrlSync();
     expect(mockReplace).toHaveBeenCalledWith(
       "/roast-age/?roast=2026-08-04",
       { scroll: false }
     );
   });
 
-  it("updates days param in URL when rest days input changes", () => {
+  it("updates days param in URL when rest days input changes", async () => {
     mockParams.value = { roast: "2026-08-04" };
     render(<RestingPeriod />);
     fireEvent.change(screen.getByLabelText(/rest days/i), {
       target: { value: "12" },
     });
+    await flushUrlSync();
     expect(mockReplace).toHaveBeenCalledWith(
       "/roast-age/?roast=2026-08-04&days=12",
       { scroll: false }
     );
   });
 
-  it("removes days param from URL when rest days input cleared", () => {
+  it("removes days param from URL when rest days input cleared", async () => {
     mockParams.value = { roast: "2026-08-04", days: "12" };
     render(<RestingPeriod />);
     fireEvent.change(screen.getByLabelText(/rest days/i), {
       target: { value: "" },
     });
+    await flushUrlSync();
     expect(mockReplace).toHaveBeenCalledWith(
       "/roast-age/?roast=2026-08-04",
       { scroll: false }
     );
   });
 
-  it("keeps coffee param when roast changes right after coffee input", () => {
+  it("keeps coffee param when roast changes right after coffee input", async () => {
     mockParams.value = { roast: "2026-08-04" };
     render(<RestingPeriod />);
     fireEvent.change(screen.getByLabelText(/coffee name/i), {
@@ -227,18 +286,21 @@ describe("RestingPeriod", () => {
     fireEvent.change(screen.getByLabelText(/roast date/i), {
       target: { value: "2026-08-11" },
     });
+    await flushUrlSync();
     expect(mockReplace).toHaveBeenLastCalledWith(
       "/roast-age/?roast=2026-08-11&coffee=Gayo",
       { scroll: false }
     );
+    expect(mockReplace).toHaveBeenCalledTimes(1);
   });
 
-  it("encodes special characters in coffee param", () => {
+  it("encodes special characters in coffee param", async () => {
     mockParams.value = { roast: "2026-08-04" };
     render(<RestingPeriod />);
     fireEvent.change(screen.getByLabelText(/coffee name/i), {
       target: { value: "Gayo & Blend" },
     });
+    await flushUrlSync();
     expect(mockReplace).toHaveBeenCalledWith(
       "/roast-age/?roast=2026-08-04&coffee=Gayo+%26+Blend",
       { scroll: false }
@@ -289,6 +351,15 @@ describe("RestingPeriod QR save", () => {
     expect(await screen.findByText(/^QR Code$/i)).toBeInTheDocument();
   });
 
+  it("dialog close button meets the 24px target floor (issue #271)", async () => {
+    mockParams.value = { roast: "2026-08-04" };
+    render(<RestingPeriod />);
+    fireEvent.click(screen.getByRole("button", { name: /save qr/i }));
+    const close = await screen.findByRole("button", { name: "Close" });
+    // h-8/w-8 = 32px box; class assertion is the proxy jsdom allows.
+    expect(close).toHaveClass("h-8", "w-8");
+  });
+
   it("downloads PNG on Download button click", async () => {
     mockParams.value = { roast: "2026-08-04" };
     const toDataURL = vi.fn().mockReturnValue("data:image/png;base64,FAKE");
@@ -315,6 +386,7 @@ describe("RestingPeriod QR save", () => {
     const OrigImage = globalThis.Image;
     class FakeImage {
       onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
       private _src = "";
       set src(v: string) {
         this._src = v;
@@ -333,7 +405,53 @@ describe("RestingPeriod QR save", () => {
     await waitFor(() => expect(anchorClick).toHaveBeenCalled());
 
     expect(toDataURL).toHaveBeenCalledWith("image/png");
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
     createElSpy.mockRestore();
     vi.stubGlobal("Image", OrigImage);
+  });
+
+  it("shows a status message when PNG export fails (issue #271)", async () => {
+    mockParams.value = { roast: "2026-08-04" };
+    const OrigImage = globalThis.Image;
+    class FailingImage {
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      private _src = "";
+      set src(v: string) {
+        this._src = v;
+        Promise.resolve().then(() => this.onerror && this.onerror());
+      }
+      get src() {
+        return this._src;
+      }
+    }
+    vi.stubGlobal("Image", FailingImage);
+
+    render(<RestingPeriod />);
+    fireEvent.click(screen.getByRole("button", { name: /save qr/i }));
+    const dlBtn = await screen.findByRole("button", { name: /download png/i });
+    fireEvent.click(dlBtn);
+    const status = await screen.findByRole("status");
+    expect(status).toHaveTextContent(/couldn't create the image/i);
+    expect(dlBtn).toBeInTheDocument(); // dialog stays open with the hint
+
+    vi.stubGlobal("Image", OrigImage);
+  });
+});
+
+describe("RoastAgeHeader / skeleton (server shell, issue #271)", () => {
+  it("renders the H1, helper copy, and no client data", () => {
+    render(<RoastAgeHeader />);
+    expect(screen.getByRole("heading", { name: "Roast Age", level: 1 })).toBeInTheDocument();
+    expect(screen.getByText(/track how long your coffee has been resting/i)).toHaveClass(
+      "text-stone-300"
+    );
+    expect(screen.getByRole("heading", { name: "Roast Age" })).toHaveClass("text-foreground");
+  });
+
+  it("skeleton has no duplicated text and is aria-hidden", () => {
+    const { container } = render(<RoastAgeSkeleton />);
+    expect(container.textContent).toBe("");
+    expect(container.firstChild).toHaveAttribute("aria-hidden", "true");
   });
 });

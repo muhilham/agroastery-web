@@ -66,7 +66,13 @@ export function RestingPeriod() {
   const [clipboardFailed, setClipboardFailed] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  // Issue #271: one router.replace per keystroke meant one RSC navigation per
+  // character typed (measured 17=17). Coalesce; local state stays instant.
+  const URL_SYNC_DEBOUNCE_MS = 250;
+  const urlTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   const [qrOpen, setQrOpen] = useState(false);
+  const [pngFailed, setPngFailed] = useState(false);
   const qrContainerRef = useRef<HTMLDivElement | null>(null);
 
   const [today] = useState(() => getTodayWIB(new Date()));
@@ -75,6 +81,7 @@ export function RestingPeriod() {
   useEffect(() => {
     return () => {
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      if (urlTimerRef.current) clearTimeout(urlTimerRef.current);
     };
   }, []);
 
@@ -92,7 +99,11 @@ export function RestingPeriod() {
     const n = /^\d+$/.test(merged.days) ? Number.parseInt(merged.days, 10) : NaN;
     if (n >= 1 && n <= 365) query.set("days", String(n));
     const qs = query.toString();
-    router.replace(`/roast-age/${qs ? `?${qs}` : ""}`, { scroll: false });
+    if (urlTimerRef.current) clearTimeout(urlTimerRef.current);
+    urlTimerRef.current = setTimeout(() => {
+      urlTimerRef.current = null;
+      router.replace(`/roast-age/${qs ? `?${qs}` : ""}`, { scroll: false });
+    }, URL_SYNC_DEBOUNCE_MS);
   }
 
   async function handleCopy() {
@@ -108,9 +119,13 @@ export function RestingPeriod() {
   }
 
   function handleDownloadPng() {
+    setPngFailed(false);
     try {
       const svg = qrContainerRef.current?.querySelector("svg");
-      if (!svg) return;
+      if (!svg) {
+        setPngFailed(true);
+        return;
+      }
       const svgStr = new XMLSerializer().serializeToString(svg);
       const img = new Image();
       img.onload = () => {
@@ -131,28 +146,20 @@ export function RestingPeriod() {
         document.body.removeChild(a);
       };
       img.onerror = () => {
-        // SVG→Image load failed; leave dialog open, no crash
+        // SVG→Image load failed; tell the user instead of failing silently.
+        setPngFailed(true);
       };
       img.src = `data:image/svg+xml;base64,${btoa(String.fromCharCode(...new TextEncoder().encode(svgStr)))}`;
     } catch {
-      // no-op — dialog stays open
+      setPngFailed(true);
     }
   }
 
   return (
     <div className="mx-auto w-full max-w-2xl">
-      <header className="mb-8">
-        <h1 className="text-2xl tablet:text-3xl font-semibold text-foreground">
-          Roast Age
-        </h1>
-        <p className="mt-2 text-sm text-stone-300">
-          Track how long your coffee has been resting since roast day.
-        </p>
-        {coffeeParam && (
-          <p className="mt-2 text-base font-semibold text-amber-100">{coffeeParam}</p>
-        )}
-      </header>
-
+      {coffeeParam && (
+        <p className="mb-4 text-base font-semibold text-amber-100">{coffeeParam}</p>
+      )}
       <section className="mb-8 flex flex-col gap-3">
         <div className="flex flex-col gap-3 sm:flex-row">
           <div className="flex-1">
@@ -199,15 +206,25 @@ export function RestingPeriod() {
               placeholder="e.g. 10"
               value={daysInput}
               onChange={(e) => {
-                setDaysInput(e.target.value);
-                updateParams({ days: e.target.value });
+                // Issue #271: values >365 were dropped from the URL and the
+                // sync effect then wiped the field to empty, silently. Clamp
+                // instead so the field always ends on a usable value.
+                const n = /^\d+$/.test(e.target.value)
+                  ? Math.min(Number.parseInt(e.target.value, 10), 365)
+                  : null;
+                const clamped = n !== null ? String(n) : e.target.value;
+                setDaysInput(clamped);
+                updateParams({ days: clamped });
               }}
               className="w-full rounded-xl border border-stone-500/40 bg-stone-950/60 p-3 text-foreground [color-scheme:dark] placeholder:text-stone-400 focus:border-amber-200 focus:outline-none"
             />
           </div>
           <button
             type="button"
-            onClick={() => setQrOpen(true)}
+            onClick={() => {
+              setPngFailed(false);
+              setQrOpen(true);
+            }}
             disabled={!roast}
             className="rounded-xl border border-stone-500/40 bg-stone-950/60 px-5 py-3 text-sm font-semibold text-stone-100 transition hover:bg-stone-900 disabled:cursor-not-allowed disabled:opacity-40"
           >
@@ -266,7 +283,9 @@ export function RestingPeriod() {
                   {dayCount === 0 ? "Today is roast day" : `Today is day ${dayCount} since roast`}
                 </p>
                 <p className="mt-3 text-5xl font-bold text-amber-50">
-                  {dayCount === 0 ? "Roast day" : `${dayCount} days`}
+                  {dayCount === 0
+                    ? "Roast day"
+                    : `${dayCount} day${dayCount === 1 ? "" : "s"}`}
                 </p>
                 <p className="mt-3 text-sm text-stone-200">
                   Roasted on {formatDateID(roast)}
@@ -336,6 +355,11 @@ export function RestingPeriod() {
             </p>
           </div>
           <DialogFooter>
+            {pngFailed && (
+              <p role="status" className="w-full text-center text-sm text-amber-200">
+                Couldn&apos;t create the image — screenshot the QR instead.
+              </p>
+            )}
             <button
               type="button"
               onClick={handleDownloadPng}

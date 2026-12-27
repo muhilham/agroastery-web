@@ -67,6 +67,11 @@
     --primary: 46 69% 87%;
     --secondary: 46 26% 73%;
     --background: 0 0% 10%;
+    /* amber-50: the site's heading/hero color. Components reference
+       text-foreground / bg-foreground (Roast Age, shared Input file label,
+       account); without this var the declaration is invalid and text falls
+       back to black on the dark theme (issue #271). */
+    --foreground: 48 100% 96%;
   }
 }
 
