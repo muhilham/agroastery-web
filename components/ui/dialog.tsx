@@ -59,7 +59,9 @@ const DialogHeader = ({
 }: React.HTMLAttributes<HTMLDivElement>) => (
   <div
     className={cn(
-      "flex flex-col space-y-1.5 text-center sm:text-left",
+      // pr-10 (round-2 MINOR-4): reserve space for the 32px close button so
+      // wrapped titles never run under it.
+      "flex flex-col space-y-1.5 pr-10 text-center sm:text-left",
       className,
     )}
     {...props}

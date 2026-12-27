@@ -64,8 +64,18 @@ export function RestingPeriod() {
   const searchParams = useSearchParams();
   const router = useRouter();
 
-  const roastParam = searchParams.get("roast");
-  const roast = roastParam && isRoastDate(roastParam) ? roastParam : null;
+  // Round-2 review: roast was the only field without a local state mirror,
+  // so a freshly picked date edited over inside the debounce window was
+  // silently DROPPED (committed URL kept the old roast). All three fields
+  // now behave identically: state is canonical, URL follows.
+  const rawRoast = searchParams.get("roast");
+  const [roastInput, setRoastInput] = useState(rawRoast ?? "");
+  const [prevRawRoast, setPrevRawRoast] = useState(rawRoast);
+  if (prevRawRoast !== rawRoast) {
+    setPrevRawRoast(rawRoast);
+    setRoastInput(rawRoast ?? "");
+  }
+  const roast = isRoastDate(roastInput) ? roastInput : null;
   const coffeeParam = parseCoffeeName(searchParams.get("coffee"));
   const daysParam = parseRestDays(searchParams.get("days"));
   const rawCoffee = searchParams.get("coffee");
@@ -116,7 +126,7 @@ export function RestingPeriod() {
     // an explicit "" still overrides (clearing a field), since "" is not
     // nullish. Same builder every share artifact uses.
     const qs = buildQuery(
-      next.roast ?? (roast ?? ""),
+      next.roast ?? roastInput,
       next.coffee ?? coffeeInput,
       next.days ?? daysInput,
     );
@@ -133,11 +143,15 @@ export function RestingPeriod() {
   const shareHref =
     typeof window !== "undefined"
       ? (() => {
-          const qs = buildQuery(roast ?? "", coffeeInput, daysInput);
+          const qs = buildQuery(roastInput, coffeeInput, daysInput);
           return `${window.location.origin}/roast-age/${qs ? `?${qs}` : ""}`;
         })()
       : "";
   const coffeeName = coffeeInput.trim();
+  // Round-2 NIT: the Rest-target card used the URL-derived daysParam and
+  // therefore lagged the field by the debounce; derive from the same state
+  // the input shows (normalizeDays is the single source of truth).
+  const restDays = normalizeDays(daysInput);
 
   async function handleCopy() {
     try {
@@ -205,9 +219,12 @@ export function RestingPeriod() {
             <input
               id="roast-date"
               type="date"
-              value={roast ?? ""}
+              value={roastInput}
               max="2100-12-31"
-              onChange={(e) => updateParams({ roast: e.target.value })}
+              onChange={(e) => {
+                setRoastInput(e.target.value);
+                updateParams({ roast: e.target.value });
+              }}
               className="w-full rounded-xl border border-stone-500/40 bg-stone-950/60 p-3 text-foreground [color-scheme:dark] focus:border-amber-200 focus:outline-none"
             />
           </div>
@@ -330,18 +347,18 @@ export function RestingPeriod() {
           </section>
 
           <section className="grid gap-3 sm:grid-cols-2">
-            {daysParam !== null && (
+            {restDays !== null && (
               <div className="flex flex-wrap items-center justify-between gap-x-2 rounded-xl border border-amber-200/35 bg-amber-100/10 p-4 sm:col-span-2">
-                <p className="text-sm text-stone-200">Rest target — {daysParam} days</p>
+                <p className="text-sm text-stone-200">Rest target — {restDays} days</p>
                 <span
                   className={`rounded-full px-3 py-1 text-xs font-semibold ${statusClass(
-                    milestoneStatus(addDays(roast, daysParam), today)
+                    milestoneStatus(addDays(roast, restDays), today)
                   )}`}
                 >
-                  {statusLabel(milestoneStatus(addDays(roast, daysParam), today))}
+                  {statusLabel(milestoneStatus(addDays(roast, restDays), today))}
                 </span>
                 <p className="mt-1 w-full text-lg font-semibold text-foreground">
-                  {formatDateID(addDays(roast, daysParam))}
+                  {formatDateID(addDays(roast, restDays))}
                 </p>
               </div>
             )}

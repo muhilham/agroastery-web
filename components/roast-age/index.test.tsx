@@ -442,6 +442,84 @@ describe("RestingPeriod QR save", () => {
     }
   });
 
+  it("keeps a freshly picked roast date when another field is edited inside the debounce window", async () => {
+    // Round-2 review (NEW-MAJOR): roast had no local state mirror, so a date
+    // picked <250ms before a coffee keystroke was silently dropped and the
+    // input snapped back to the old date.
+    mockParams.value = { roast: "2026-08-04" };
+    render(<RestingPeriod />);
+    fireEvent.change(screen.getByLabelText(/roast date/i), {
+      target: { value: "2026-08-11" },
+    });
+    await new Promise((r) => setTimeout(r, 100));
+    fireEvent.change(screen.getByLabelText(/coffee name/i), {
+      target: { value: "Gayo" },
+    });
+    await flushUrlSync();
+    expect(mockReplace).toHaveBeenLastCalledWith(
+      "/roast-age/?roast=2026-08-11&coffee=Gayo",
+      { scroll: false },
+    );
+  });
+
+  it("copies the state-derived roast while the replace is still pending", async () => {
+    mockParams.value = { roast: "2026-08-04" };
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    render(<RestingPeriod />);
+    fireEvent.change(screen.getByLabelText(/roast date/i), {
+      target: { value: "2026-09-01" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /copy link/i }));
+    expect(writeText).toHaveBeenCalledWith(
+      `${window.location.origin}/roast-age/?roast=2026-09-01`,
+    );
+  });
+
+  it("QR dialog reflects current field values, not the last committed URL", async () => {
+    // Round-2 sabotage coverage (M-A/M-L): QR value, caption and title must
+    // come from state even though the router never commits in tests.
+    mockParams.value = { roast: "2026-08-04", coffee: "Toraja" };
+    render(<RestingPeriod />);
+    fireEvent.change(screen.getByLabelText(/coffee name/i), {
+      target: { value: "Gayo" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /save qr/i }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/coffee=Gayo/)).toBeInTheDocument();
+    expect(
+      within(dialog).getByRole("heading", { name: /QR Code — Gayo/i }),
+    ).toBeInTheDocument();
+  });
+
+  it("renders the Rest-target card immediately when days change", () => {
+    mockParams.value = { roast: "2026-08-04" };
+    render(<RestingPeriod />);
+    fireEvent.change(screen.getByLabelText(/rest days/i), {
+      target: { value: "9" },
+    });
+    expect(screen.getByText(/Rest target — 9 days/)).toBeInTheDocument();
+  });
+
+  it("normalizes hand-crafted URL params on navigation instead of showing raw values", () => {
+    mockParams.value = { roast: "2026-08-04", days: "10" };
+    const { rerender } = render(<RestingPeriod />);
+    mockParams.value = { roast: "2026-08-04", days: "400" };
+    rerender(<RestingPeriod />);
+    // parseRestDays rejects 400 -> field is empty, not "400".
+    expect(
+      (screen.getByLabelText(/rest days/i) as HTMLInputElement).value,
+    ).toBe("");
+    mockParams.value = { roast: "2026-08-04", days: "abc" };
+    rerender(<RestingPeriod />);
+    expect(
+      (screen.getByLabelText(/rest days/i) as HTMLInputElement).value,
+    ).toBe("");
+  });
+
   it("downloads PNG on Download button click", async () => {
     mockParams.value = { roast: "2026-08-04" };
     const toDataURL = vi.fn().mockReturnValue("data:image/png;base64,FAKE");
