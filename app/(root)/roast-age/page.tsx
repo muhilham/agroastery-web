@@ -1,6 +1,7 @@
 import { Suspense } from "react";
 import Navigation from "@/components/navigation";
 import { RestingPeriod } from "@/components/roast-age";
+import { RoastAgeHeader, RoastAgeSkeleton } from "@/components/roast-age/header";
 
 export const metadata = {
   title: "Roast Age — Agroastery",
@@ -14,9 +15,15 @@ export default function RestingPeriodPage() {
     <div className="min-h-svh bg-background flex flex-col">
       <Navigation />
       <main className="flex-1 pt-24 pb-16 px-4 tablet:px-10 desktop:px-20">
-        <Suspense fallback={null}>
-          <RestingPeriod />
-        </Suspense>
+        <div className="mx-auto w-full max-w-2xl">
+          {/* Server-rendered so the shell is in the HTML: crawlers and a
+              bag-QR scan on a weak connection no longer get an empty main
+              (issue #271). */}
+          <RoastAgeHeader />
+          <Suspense fallback={<RoastAgeSkeleton />}>
+            <RestingPeriod />
+          </Suspense>
+        </div>
       </main>
     </div>
   );
