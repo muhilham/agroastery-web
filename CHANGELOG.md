@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.43.1](https://github.com/muhilham/agroastery-web/compare/v0.43.0...v0.43.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **roast-age:** heal invisible controls, clamp rest-days, SSR shell, debounced URL sync (audit [#271](https://github.com/muhilham/agroastery-web/issues/271)) ([#272](https://github.com/muhilham/agroastery-web/issues/272)) ([1a61e0c](https://github.com/muhilham/agroastery-web/commit/1a61e0c10dba8447c3caa65d5de352e633b74338))
+
 ## [0.43.0](https://github.com/muhilham/agroastery-web/compare/v0.42.1...v0.43.0) (2026-12-25)
 
 
