@@ -46,6 +46,10 @@ export type SupabaseProduct = {
   unit?: string | null;
   /** agr-ops: per-order shipping subsidy cap in IDR (0/absent = none). */
   shipping_subsidy?: number | null;
+  /** agr-ops migration 109 (epic agr-ops#708): brew-intent tags ('filter' |
+   *  'espresso'). NULL = unclassified → productFaq renders today's espresso
+   *  dose copy byte-identical (parity law, decision #3). */
+  brew_intents?: string[] | null;
   total_sold_count: number;
   product_options: SupabaseProductOption[];
   product_variants: SupabaseProductVariant[];

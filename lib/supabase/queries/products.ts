@@ -22,6 +22,7 @@ const PRODUCT_SELECT = `
   delivery_window,
   unit,
   shipping_subsidy,
+  brew_intents,
   total_sold_count,
   product_options (
     id, name, display_order,
